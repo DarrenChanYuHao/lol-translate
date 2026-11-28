@@ -28,6 +28,9 @@ cp "${ROOT_DIR}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
 if [[ -f "${ROOT_DIR}/Resources/argos_worker.py" ]]; then
     cp "${ROOT_DIR}/Resources/argos_worker.py" "${RESOURCES_DIR}/argos_worker.py"
 fi
+if [[ -f "${ROOT_DIR}/Resources/AppIcon.icns" ]]; then
+    cp "${ROOT_DIR}/Resources/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+fi
 
 # Sign with Apple Development certificate if available so macOS Screen Recording permissions persist across rebuilds.
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"

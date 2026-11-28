@@ -157,6 +157,9 @@ swift test
 
 # Build an optimized release bundle
 ./scripts/build_app.sh release
+
+# Package distributable .dmg installer and .zip archive into build/dist/
+./scripts/package_dmg.sh
 ```
 
 ---
