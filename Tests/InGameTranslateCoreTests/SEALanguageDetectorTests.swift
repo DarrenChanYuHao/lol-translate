@@ -42,6 +42,9 @@ struct SEALanguageDetectorTests {
         #expect(glossary.lookup("hoy", language: .tagalog) == "Hey!")
         #expect(glossary.lookup("tamngina ka", language: .tagalog) == "F*** you")
         #expect(glossary.lookup("putangina mo", language: .tagalog) == "F*** you")
+        #expect(glossary.lookup("mga potangina", language: .tagalog) == "You f***ers")
+        #expect(glossary.lookup("mga yawa", language: .tagalog) == "You bastards / devils (Bisaya)")
+        #expect(glossary.lookup("mga bobo", language: .tagalog) == "You idiots")
     }
 
     @Test("Detects code-switched half-English / half-SEA messages")

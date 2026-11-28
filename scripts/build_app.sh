@@ -25,8 +25,8 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 cp "${BIN_PATH}" "${MACOS_DIR}/${BIN_NAME}"
 cp "${ROOT_DIR}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
-if [[ -f "${ROOT_DIR}/Resources/argos_worker.py" ]]; then
-    cp "${ROOT_DIR}/Resources/argos_worker.py" "${RESOURCES_DIR}/argos_worker.py"
+if [[ -f "${ROOT_DIR}/Resources/mlx_worker.py" ]]; then
+    cp "${ROOT_DIR}/Resources/mlx_worker.py" "${RESOURCES_DIR}/mlx_worker.py"
 fi
 if [[ -f "${ROOT_DIR}/Resources/AppIcon.icns" ]]; then
     cp "${ROOT_DIR}/Resources/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"

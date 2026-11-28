@@ -3,22 +3,6 @@ import InGameTranslateCore
 import Observation
 @preconcurrency import Translation
 
-public enum LanguagePackStatus: Equatable, Sendable {
-    case checking
-    case installed
-    case downloadable
-    case unsupported
-
-    public var label: String {
-        switch self {
-        case .checking: return "Checking…"
-        case .installed: return "Installed"
-        case .downloadable: return "Not Downloaded"
-        case .unsupported: return "Unsupported on this macOS"
-        }
-    }
-}
-
 public enum LocalTranslationError: LocalizedError, Sendable {
     case packNotInstalled(SEALanguage)
     case unsupportedLanguage(SEALanguage)
@@ -45,6 +29,12 @@ public enum LocalTranslationError: LocalizedError, Sendable {
 @MainActor
 @Observable
 public final class AppleTranslationService {
+    private struct PendingFallback {
+        let source: SEALanguage
+        let text: String
+        let continuation: CheckedContinuation<String, Error>
+    }
+
     public private(set) var packStatuses: [SEALanguage: LanguagePackStatus] = {
         var initial: [SEALanguage: LanguagePackStatus] = [:]
         for lang in SEALanguage.concreteLanguages {
@@ -59,28 +49,37 @@ public final class AppleTranslationService {
     private let availability = LanguageAvailability()
     private var cachedSessions: [SEALanguage: TranslationSession] = [:]
     private var lastLowLatencySetting: Bool = true
-    private var pendingFallbackContinuation: CheckedContinuation<String, Error>?
-    private var pendingFallbackText: String?
+    private var pendingFallbacks: [PendingFallback] = []
 
     public init() {}
 
     public func refreshPackStatuses() async {
-        for lang in SEALanguage.concreteLanguages {
-            guard let sourceLocale = lang.localeLanguage else {
-                packStatuses[lang] = .unsupported
-                continue
+        let availability = self.availability
+        let results = await withTaskGroup(of: (SEALanguage, LanguagePackStatus).self) { group in
+            for lang in SEALanguage.concreteLanguages {
+                group.addTask {
+                    guard let sourceLocale = lang.localeLanguage else {
+                        return (lang, .unsupported)
+                    }
+                    let status = await availability.status(from: sourceLocale, to: SEALanguage.englishTarget)
+                    let mapped: LanguagePackStatus
+                    switch status {
+                    case .installed: mapped = .installed
+                    case .supported: mapped = .downloadable
+                    case .unsupported: mapped = .unsupported
+                    @unknown default: mapped = .unsupported
+                    }
+                    return (lang, mapped)
+                }
             }
-            let status = await availability.status(from: sourceLocale, to: SEALanguage.englishTarget)
-            switch status {
-            case .installed:
-                packStatuses[lang] = .installed
-            case .supported:
-                packStatuses[lang] = .downloadable
-            case .unsupported:
-                packStatuses[lang] = .unsupported
-            @unknown default:
-                packStatuses[lang] = .unsupported
+            var collected: [SEALanguage: LanguagePackStatus] = [:]
+            for await (lang, status) in group {
+                collected[lang] = status
             }
+            return collected
+        }
+        for (lang, status) in results {
+            packStatuses[lang] = status
         }
     }
 
@@ -102,26 +101,32 @@ public final class AppleTranslationService {
             if let targetLang {
                 cachedSessions[targetLang] = session
             }
-            // If a macOS 15 fallback translation was waiting for this session, fulfill it now.
-            if let text = pendingFallbackText, let continuation = pendingFallbackContinuation {
-                pendingFallbackText = nil
-                pendingFallbackContinuation = nil
+            if !pendingFallbacks.isEmpty {
+                let current = pendingFallbacks.removeFirst()
                 do {
-                    let response = try await session.translate(text)
-                    continuation.resume(returning: response.targetText)
+                    let response = try await session.translate(current.text)
+                    current.continuation.resume(returning: response.targetText)
                 } catch {
-                    continuation.resume(throwing: error)
+                    current.continuation.resume(throwing: error)
                 }
             }
         } catch {
-            if let continuation = pendingFallbackContinuation {
-                pendingFallbackText = nil
-                pendingFallbackContinuation = nil
-                continuation.resume(throwing: error)
+            if !pendingFallbacks.isEmpty {
+                let current = pendingFallbacks.removeFirst()
+                current.continuation.resume(throwing: error)
             }
         }
 
-        downloadingLanguage = nil
+        if let next = pendingFallbacks.first, let locale = next.source.localeLanguage {
+            downloadingLanguage = next.source
+            downloadConfiguration = TranslationSession.Configuration(
+                source: locale,
+                target: SEALanguage.englishTarget
+            )
+        } else {
+            downloadingLanguage = nil
+        }
+
         await refreshPackStatuses()
     }
 
@@ -165,7 +170,6 @@ public final class AppleTranslationService {
                 let response = try await session.translate(text)
                 return response.targetText
             } catch {
-                // Invalidate cached session on error in case language pack state changed
                 cachedSessions.removeValue(forKey: source)
                 if TranslationError.notInstalled ~= error {
                     packStatuses[source] = .downloadable
@@ -179,20 +183,21 @@ public final class AppleTranslationService {
                 throw LocalTranslationError.translationFailed(error.localizedDescription)
             }
         } else {
-            // macOS 15 fallback: reuse any prepared session or route through the SwiftUI .translationTask bridge
             if let existing = cachedSessions[source] {
                 let response = try await existing.translate(text)
                 return response.targetText
             }
 
             return try await withCheckedThrowingContinuation { continuation in
-                pendingFallbackText = text
-                pendingFallbackContinuation = continuation
-                downloadingLanguage = source
-                downloadConfiguration = TranslationSession.Configuration(
-                    source: sourceLocale,
-                    target: SEALanguage.englishTarget
-                )
+                let shouldKickOff = pendingFallbacks.isEmpty
+                pendingFallbacks.append(PendingFallback(source: source, text: text, continuation: continuation))
+                if shouldKickOff {
+                    downloadingLanguage = source
+                    downloadConfiguration = TranslationSession.Configuration(
+                        source: sourceLocale,
+                        target: SEALanguage.englishTarget
+                    )
+                }
             }
         }
     }

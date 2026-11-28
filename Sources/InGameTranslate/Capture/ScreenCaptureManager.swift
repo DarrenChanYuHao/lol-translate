@@ -4,6 +4,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import InGameTranslateCore
+import os
 @preconcurrency import ScreenCaptureKit
 
 public enum CaptureError: LocalizedError, Sendable {
@@ -33,34 +34,61 @@ public struct AttachedCaptureInfo: Equatable, Sendable {
     public let scaleFactor: CGFloat
 }
 
-/// Captures frames from either the League of Legends game window or a calibrated screen region
-/// using Apple's ScreenCaptureKit while automatically excluding this app's own overlay window.
-public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
-    private let videoQueue = DispatchQueue(label: "com.darren.ingametranslate.capture", qos: .userInitiated)
+private final class CaptureCallbackBox: Sendable {
+    struct Handlers: Sendable {
+        var onFrame: (@Sendable (CGImage) -> Void)?
+        var onError: (@Sendable (Error) -> Void)?
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: Handlers())
+
+    func set(onFrame: (@Sendable (CGImage) -> Void)?, onError: (@Sendable (Error) -> Void)?) {
+        lock.withLock { state in
+            state.onFrame = onFrame
+            state.onError = onError
+        }
+    }
+
+    func emitFrame(_ image: CGImage) {
+        let handler = lock.withLock { $0.onFrame }
+        handler?(image)
+    }
+
+    func emitError(_ error: Error) {
+        let handler = lock.withLock { $0.onError }
+        handler?(error)
+    }
+}
+
+private final class PixelBufferRenderer: @unchecked Sendable {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    func makeCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        return ciContext.createCGImage(ciImage, from: ciImage.extent)
+    }
+}
+
+/// Captures frames from either the League of Legends game window or a calibrated screen region
+/// using Apple's ScreenCaptureKit while automatically excluding this app's own windows.
+@MainActor
+public final class ScreenCaptureManager: NSObject {
+    private let videoQueue = DispatchQueue(label: "com.darren.ingametranslate.capture", qos: .userInitiated)
+    private let renderer = PixelBufferRenderer()
+    private let callbacks = CaptureCallbackBox()
 
     private var stream: SCStream?
     private var currentContentSize: CGSize = .zero
     private var currentScaleFactor: CGFloat = 2.0
     private var attachedWindowID: CGWindowID?
-    private var onFrame: (@Sendable (CGImage) -> Void)?
-    private var onError: (@Sendable (Error) -> Void)?
 
-    public static func hasScreenRecordingPermission() -> Bool {
+    public nonisolated static func hasScreenRecordingPermission() -> Bool {
         CGPreflightScreenCaptureAccess()
     }
 
     @discardableResult
-    public static func requestScreenRecordingPermission() -> Bool {
+    public nonisolated static func requestScreenRecordingPermission() -> Bool {
         CGRequestScreenCaptureAccess()
-    }
-
-    /// Checks whether an active League of Legends match window (`GameClient`) is currently on screen.
-    public func hasActiveLeagueGameWindow() async -> Bool {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
-            return false
-        }
-        return Self.findLeagueWindow(in: content.windows) != nil
     }
 
     /// Returns the display ID of the monitor currently hosting League of Legends, if a match window is active.
@@ -70,11 +98,8 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
         else {
             return nil
         }
-        let frame = leagueWindow.frame
-        return await MainActor.run {
-            guard let screen = DisplayManager.screen(containingCGFrame: frame) else { return nil }
-            return DisplayManager.displayID(for: screen)
-        }
+        guard let screen = DisplayManager.screen(containingCGFrame: leagueWindow.frame) else { return nil }
+        return DisplayManager.displayID(for: screen)
     }
 
     /// Checks if the currently attached League game window is still alive and returns its latest frame size if resized.
@@ -112,7 +137,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
             throw CaptureError.permissionDenied
         }
 
-        let (filter, info, windowID) = try await buildFilter(
+        let (filter, info, windowID) = try buildFilter(
             from: shareableContent,
             mode: mode,
             preferredDisplayID: preferredDisplayID
@@ -121,8 +146,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
         self.currentContentSize = info.contentSize
         self.currentScaleFactor = info.scaleFactor
         self.attachedWindowID = windowID
-        self.onFrame = onFrame
-        self.onError = onError
+        self.callbacks.set(onFrame: onFrame, onError: onError)
 
         let resolvedROI = roiResolver(info.contentSize)
         let config = makeStreamConfiguration(
@@ -157,8 +181,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
         let existing = stream
         stream = nil
         attachedWindowID = nil
-        onFrame = nil
-        onError = nil
+        callbacks.set(onFrame: nil, onError: nil)
         if let existing {
             try? await existing.stopCapture()
         }
@@ -168,7 +191,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
         from content: SCShareableContent,
         mode: CaptureTargetMode,
         preferredDisplayID: CGDirectDisplayID?
-    ) async throws -> (SCContentFilter, AttachedCaptureInfo, CGWindowID?) {
+    ) throws -> (SCContentFilter, AttachedCaptureInfo, CGWindowID?) {
         switch mode {
         case .leagueWindow:
             guard let leagueWindow = Self.findLeagueWindow(in: content.windows) else {
@@ -177,23 +200,18 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
             let filter = SCContentFilter(desktopIndependentWindow: leagueWindow)
             let frame = leagueWindow.frame
             let size = CGSize(width: frame.width, height: frame.height)
-            let (displayID, displayName, scale) = await MainActor.run { () -> (CGDirectDisplayID?, String?, CGFloat) in
-                guard let screen = DisplayManager.screen(containingCGFrame: frame) else {
-                    return (nil, nil, 2.0)
-                }
-                return (DisplayManager.displayID(for: screen), screen.localizedName, screen.backingScaleFactor)
-            }
+            let screen = DisplayManager.screen(containingCGFrame: frame)
             let info = AttachedCaptureInfo(
                 contentSize: size,
-                displayID: displayID,
-                displayName: displayName,
-                scaleFactor: scale
+                displayID: screen.flatMap(DisplayManager.displayID(for:)),
+                displayName: screen?.localizedName,
+                scaleFactor: screen?.backingScaleFactor ?? 2.0
             )
             return (filter, info, leagueWindow.windowID)
 
         case .screenRegion:
             let display: SCDisplay?
-            if let preferredDisplayID, preferredDisplayID != 0 {
+            if let preferredDisplayID {
                 display = content.displays.first { $0.displayID == preferredDisplayID } ?? content.displays.first
             } else {
                 display = content.displays.first
@@ -201,7 +219,6 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
             guard let display else {
                 throw CaptureError.noDisplayFound
             }
-            // Exclude our own app so the floating overlay / companion window never feeds back into OCR.
             let myPID = ProcessInfo.processInfo.processIdentifier
             let excludedApps = content.applications.filter { $0.processID == myPID }
             let filter = SCContentFilter(
@@ -211,17 +228,12 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
             )
             let size = CGSize(width: CGFloat(display.width), height: CGFloat(display.height))
             let displayID = display.displayID
-            let (displayName, scale) = await MainActor.run { () -> (String?, CGFloat) in
-                guard let screen = DisplayManager.screen(for: displayID) else {
-                    return (nil, 2.0)
-                }
-                return (screen.localizedName, screen.backingScaleFactor)
-            }
+            let screen = DisplayManager.screen(for: displayID)
             let info = AttachedCaptureInfo(
                 contentSize: size,
                 displayID: displayID,
-                displayName: displayName,
-                scaleFactor: scale
+                displayName: screen?.localizedName,
+                scaleFactor: screen?.backingScaleFactor ?? 2.0
             )
             return (filter, info, nil)
         }
@@ -244,7 +256,6 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
         let cropRect = roi.toTopLeftRect(in: contentSize)
         config.sourceRect = cropRect
 
-        // Capture at native retina density (capped to keep Vision OCR fast and sharp)
         let targetWidth = min(max(Int(cropRect.width * scaleFactor), 64), 1920)
         let targetHeight = min(max(Int(cropRect.height * scaleFactor), 32), 1080)
         config.width = targetWidth
@@ -252,9 +263,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
         return config
     }
 
-    /// Locates the active League of Legends match window (`com.riotgames.LeagueofLegends.GameClient`),
-    /// explicitly ignoring the Riot launcher and League Lobby (`LeagueClientUx`).
-    public static func findLeagueWindow(in windows: [SCWindow]) -> SCWindow? {
+    public nonisolated static func findLeagueWindow(in windows: [SCWindow]) -> SCWindow? {
         let descriptors = windows.map { window in
             WindowDescriptor(
                 windowID: window.windowID,
@@ -274,27 +283,23 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable {
 }
 
 extension ScreenCaptureManager: SCStreamOutput, SCStreamDelegate {
-    public func stream(
+    public nonisolated func stream(
         _ stream: SCStream,
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of type: SCStreamOutputType
     ) {
         guard type == .screen,
               sampleBuffer.isValid,
-              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer)
+              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let cgImage = renderer.makeCGImage(from: pixelBuffer)
         else {
             return
         }
 
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else {
-            return
-        }
-
-        onFrame?(cgImage)
+        callbacks.emitFrame(cgImage)
     }
 
-    public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        onError?(CaptureError.streamFailed(error.localizedDescription))
+    public nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        callbacks.emitError(CaptureError.streamFailed(error.localizedDescription))
     }
 }

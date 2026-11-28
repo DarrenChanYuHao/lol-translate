@@ -1,7 +1,22 @@
 import Foundation
 
-/// Lightweight offline glossary for high-frequency Tagalog/Filipino & SEA LoL chat slang
-/// (including Riot-filter-evading typos like "tamngina") that formal NMT models like OPUS/Argos mistranslate.
+/// Shared fuzzy matcher for Tagalog profanity roots (including 1-character Riot-filter-evading typos).
+public enum TagalogSwearMatcher {
+    public static let profanityRoots: [String] = [
+        "tangina", "putangina", "potangina", "kingina", "putanginamo"
+    ]
+
+    public static let detectionRoots: [String] = profanityRoots + ["tarantado"]
+
+    public static func matches(_ token: String, roots: [String] = profanityRoots) -> Bool {
+        roots.contains { root in
+            token == root || (token.count >= 6 && LineDeduplicator.similarity(token, root) >= 0.80)
+        }
+    }
+}
+
+/// Lightweight offline glossary for high-frequency Tagalog/Filipino & Bisaya LoL chat slang
+/// (including Riot-filter-evading typos like "tamngina" and plural swears like "mga potangina").
 public struct SEASlangGlossary: Sendable {
     private static let tagalogExactPhrases: [String: String] = [
         "hoy": "Hey!",
@@ -29,6 +44,17 @@ public struct SEASlangGlossary: Sendable {
         "ptangina mo": "F*** you",
         "kingina mo": "F*** you",
         "kingina ka": "F*** you",
+        "mga yawa": "You bastards / devils (Bisaya)",
+        "mga pisti": "You bastards (Bisaya)",
+        "mga piste": "You bastards (Bisaya)",
+        "mga bobo": "You idiots",
+        "mga vovo": "You idiots",
+        "mga tanga": "You fools",
+        "mga gago": "You idiots",
+        "mga ulol": "You idiots",
+        "mga kupal": "You jerks",
+        "mga inutil": "You're all useless",
+        "mga bugo": "You idiots (Bisaya)",
         "bobo": "Stupid / idiot",
         "vovo": "Stupid / idiot",
         "bubu": "Stupid / idiot",
@@ -88,10 +114,12 @@ public struct SEASlangGlossary: Sendable {
         "lods": "Bro / mate"
     ]
 
+    private static let singularPronouns: Set<String> = ["ka", "mo", "nyo", "niyo"]
+    private static let pluralPronouns: Set<String> = ["nyo", "niyo"]
+
     public init() {}
 
-    /// Returns an immediate idiomatic English translation if the text matches a known Tagalog/SEA LoL slang phrase
-    /// (including 1-character chat-filter typos like "tamngina ka").
+    /// Returns an immediate idiomatic English translation if the text matches a known Tagalog/Bisaya LoL slang phrase.
     public func lookup(_ text: String, language: SEALanguage) -> String? {
         guard language == .tagalog else { return nil }
 
@@ -105,14 +133,22 @@ public struct SEASlangGlossary: Sendable {
             return direct
         }
 
-        // Handle minor 1-character typos on short 1-2 word Tagalog profanity/slang (e.g. "tamngina ka", "putanginamo")
         let tokens = normalized.split(separator: " ").map(String.init)
-        if tokens.count <= 2, let first = tokens.first {
-            let swearRoots = ["tangina", "putangina", "kingina", "putanginamo"]
-            if swearRoots.contains(where: { root in
-                first == root || (first.count >= 6 && LineDeduplicator.similarity(first, root) >= 0.80)
-            }) {
-                let directedAtPlayer = tokens.count == 2 && ["ka", "mo", "nyo", "niyo"].contains(tokens[1])
+        guard !tokens.isEmpty else { return nil }
+
+        if tokens.first == "mga", tokens.count >= 2, TagalogSwearMatcher.matches(tokens[1]) {
+            if tokens.count == 2 {
+                return "You f***ers"
+            }
+            if tokens.count == 3 && Self.pluralPronouns.contains(tokens[2]) {
+                return "F*** you guys"
+            }
+            return nil
+        }
+
+        if tokens.count <= 2, let first = tokens.first, TagalogSwearMatcher.matches(first) {
+            let directedAtPlayer = tokens.count == 2 && Self.singularPronouns.contains(tokens[1])
+            if tokens.count == 1 || directedAtPlayer {
                 return (directedAtPlayer || first.hasSuffix("mo")) ? "F*** you" : "F*** / damn"
             }
         }

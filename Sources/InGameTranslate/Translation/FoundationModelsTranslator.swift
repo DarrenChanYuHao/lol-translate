@@ -1,5 +1,6 @@
 import Foundation
 import InGameTranslateCore
+import os
 
 #if canImport(FoundationModels)
 import FoundationModels
@@ -30,7 +31,7 @@ public enum AppleIntelligenceStatus: Equatable, Sendable {
 }
 
 /// Uses macOS 26's on-device `FoundationModels` (`SystemLanguageModel`) with `@Generable` structured output
-/// for League-slang-aware translation on supported SEA languages (Vietnamese, Simplified & Traditional Chinese).
+/// for League-slang-aware translation on supported languages (Vietnamese, Chinese, Korean).
 public final class FoundationModelsTranslator: Sendable {
     private static let chatbotPreamblePatterns: [String] = [
         "sure!",
@@ -45,9 +46,12 @@ public final class FoundationModelsTranslator: Sendable {
         "as an ai"
     ]
 
+    private let cachedSupportedLanguages = OSAllocatedUnfairLock<Set<SEALanguage>?>(initialState: nil)
+
     public init() {}
 
     public func status() -> AppleIntelligenceStatus {
+        cachedSupportedLanguages.withLock { $0 = nil }
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             switch SystemLanguageModel.default.availability {
@@ -61,21 +65,28 @@ public final class FoundationModelsTranslator: Sendable {
         return .unavailable("Requires macOS 26+")
     }
 
-    /// Returns true if Apple's on-device LLM supports this SEA language without throwing `unsupportedLanguageOrLocale`.
-    public func supports(_ language: SEALanguage) -> Bool {
+    public func supportedLanguages() -> Set<SEALanguage> {
+        if let cached = cachedSupportedLanguages.withLock({ $0 }) {
+            return cached
+        }
+        var result: Set<SEALanguage> = []
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            guard SystemLanguageModel.default.isAvailable,
-                  let locale = language.localeLanguage
-            else {
-                return false
+        if #available(macOS 26.0, *), SystemLanguageModel.default.isAvailable {
+            let codes = Set(SystemLanguageModel.default.supportedLanguages.compactMap { $0.languageCode?.identifier })
+            for lang in SEALanguage.concreteLanguages {
+                if let code = lang.localeLanguage?.languageCode?.identifier, codes.contains(code) {
+                    result.insert(lang)
+                }
             }
-            let supportedCodes = Set(SystemLanguageModel.default.supportedLanguages.map { $0.languageCode?.identifier ?? "" })
-            guard let code = locale.languageCode?.identifier else { return false }
-            return supportedCodes.contains(code)
         }
         #endif
-        return false
+        let computed = result
+        cachedSupportedLanguages.withLock { $0 = computed }
+        return computed
+    }
+
+    public func supports(_ language: SEALanguage) -> Bool {
+        supportedLanguages().contains(language)
     }
 
     public func translate(_ text: String, from source: SEALanguage) async throws -> String {
@@ -114,7 +125,6 @@ public final class FoundationModelsTranslator: Sendable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        // Drop any conversational preamble lines if the model ever emits one
         let meaningful = lines.filter { line in
             let lower = line.lowercased()
             return !chatbotPreamblePatterns.contains(where: { lower.hasPrefix($0) })

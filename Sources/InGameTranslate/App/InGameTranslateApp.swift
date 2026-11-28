@@ -1,49 +1,35 @@
 import AppKit
 import InGameTranslateCore
+import Observation
 import SwiftUI
 
 @MainActor
-@Observable
 final class AppController {
     let coordinator: TranslationPipelineCoordinator
     let overlayController: OverlayPanelController
-    let companionController: CompanionWindowController
     let calibrationController: ROICalibrationController
-    private(set) var settingsController: SettingsWindowController!
+
+    private(set) lazy var companionController: CompanionWindowController = CompanionWindowController(
+        coordinator: coordinator,
+        onOpenSettings: { [weak self] in self?.openSettings() }
+    )
+
+    private(set) lazy var settingsController: SettingsWindowController = SettingsWindowController(
+        coordinator: coordinator,
+        onCalibrate: { [weak self] in self?.startCalibration() },
+        onMoveToSecondMonitor: { [weak self] in self?.moveToSecondaryMonitor() },
+        onResetOverlayPosition: { [weak self] in self?.resetOverlayPosition() }
+    )
 
     var onStatusIconRefresh: (() -> Void)?
 
     init() {
         let coordinator = TranslationPipelineCoordinator()
         self.coordinator = coordinator
-        let overlayController = OverlayPanelController(coordinator: coordinator)
-        self.overlayController = overlayController
+        self.overlayController = OverlayPanelController(coordinator: coordinator)
         self.calibrationController = ROICalibrationController()
 
-        var openSettingsClosure: (() -> Void)?
-        let companionController = CompanionWindowController(
-            coordinator: coordinator,
-            onOpenSettings: {
-                openSettingsClosure?()
-            }
-        )
-        self.companionController = companionController
-
-        self.settingsController = SettingsWindowController(
-            coordinator: coordinator,
-            onCalibrate: { [weak self] in self?.startCalibration() },
-            onMoveToSecondMonitor: { [weak self] in self?.moveToSecondaryMonitor() },
-            onResetOverlayPosition: { [weak self] in self?.resetOverlayPosition() },
-            onSyncOverlay: { [weak self] in self?.syncDisplayWindows() }
-        )
-
-        openSettingsClosure = { [weak self] in
-            self?.openSettings()
-        }
-
-        coordinator.onOverlayStateChanged = { [weak self] in
-            self?.syncDisplayWindows()
-        }
+        startObservingWindowState()
 
         Task {
             await coordinator.bootstrap()
@@ -57,7 +43,7 @@ final class AppController {
 
     func syncDisplayWindows() {
         NSApp.appearance = coordinator.settings.appAppearance.nsAppearance
-        settingsController?.syncAppearance()
+        settingsController.syncAppearance()
         overlayController.syncWithState()
         companionController.syncWithState()
         onStatusIconRefresh?()
@@ -84,8 +70,7 @@ final class AppController {
     }
 
     func moveToSecondaryMonitor() {
-        let gameDisplayID = coordinator.activeCaptureDisplayID
-            ?? (coordinator.settings.preferredCaptureDisplayID == 0 ? nil : coordinator.settings.preferredCaptureDisplayID)
+        let gameDisplayID = coordinator.activeCaptureDisplayID ?? coordinator.settings.preferredCaptureDisplayID
         switch coordinator.settings.presentationMode {
         case .companionWindow:
             companionController.moveToSecondaryMonitor(avoiding: gameDisplayID)
@@ -100,6 +85,24 @@ final class AppController {
             moveToSecondaryMonitor()
         case .floatingOverlay:
             overlayController.resetPosition()
+        }
+    }
+
+    private func startObservingWindowState() {
+        withObservationTracking {
+            _ = coordinator.captureState
+            _ = coordinator.isOverlayVisible
+            _ = coordinator.messages.isEmpty
+            _ = coordinator.settings.presentationMode
+            _ = coordinator.settings.appAppearance
+            _ = coordinator.settings.isOverlayClickThrough
+            _ = coordinator.settings.companionAlwaysOnTop
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncDisplayWindows()
+                self.startObservingWindowState()
+            }
         }
     }
 }
@@ -143,12 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if let controller = appController {
-            let coordinator = controller.coordinator
-            Task { @MainActor in
-                await coordinator.shutdownWorkers()
-            }
-        }
+        appController?.coordinator.terminateWorkersImmediately()
     }
 
     // MARK: - Menu Bar Status Item
@@ -171,124 +169,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.image = image
     }
 
+    private func makeMenuItem(
+        title: String,
+        action: Selector? = nil,
+        key: String = "",
+        modifiers: NSEvent.ModifierFlags = [],
+        representedObject: Any? = nil,
+        state: NSControl.StateValue = .off
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        if !modifiers.isEmpty {
+            item.keyEquivalentModifierMask = modifiers
+        }
+        if action != nil {
+            item.target = self
+        }
+        item.representedObject = representedObject
+        item.state = state
+        return item
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let controller = appController else { return }
         let coordinator = controller.coordinator
         menu.removeAllItems()
 
-        let statusLine = NSMenuItem(title: "Status: \(coordinator.statusMessage)", action: nil, keyEquivalent: "")
+        let statusLine = makeMenuItem(title: "Status: \(coordinator.statusMessage)")
         statusLine.isEnabled = false
         menu.addItem(statusLine)
 
-        let captureItem = NSMenuItem(
+        menu.addItem(makeMenuItem(
             title: coordinator.isCapturing ? "Stop Capture" : "Start Capture",
             action: #selector(toggleCaptureAction),
-            keyEquivalent: "T"
-        )
-        captureItem.keyEquivalentModifierMask = [.command, .shift]
-        captureItem.target = self
-        menu.addItem(captureItem)
+            key: "T",
+            modifiers: [.command, .shift]
+        ))
 
         menu.addItem(.separator())
 
-        // Display Mode submenu
         let modeLabel = coordinator.settings.presentationMode == .companionWindow ? "2nd Monitor" : "Overlay"
         let displayMenu = NSMenu()
         for mode in DisplayPresentationMode.allCases {
-            let item = NSMenuItem(title: mode.displayName, action: #selector(selectDisplayMode(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            item.state = coordinator.settings.presentationMode == mode ? .on : .off
-            displayMenu.addItem(item)
+            displayMenu.addItem(makeMenuItem(
+                title: mode.displayName,
+                action: #selector(selectDisplayMode(_:)),
+                representedObject: mode,
+                state: coordinator.settings.presentationMode == mode ? .on : .off
+            ))
         }
-        let displayMenuItem = NSMenuItem(title: "Display Mode: \(modeLabel)", action: nil, keyEquivalent: "")
+        let displayMenuItem = makeMenuItem(title: "Display Mode: \(modeLabel)")
         displayMenuItem.submenu = displayMenu
         menu.addItem(displayMenuItem)
 
-        let showHideItem = NSMenuItem(
+        menu.addItem(makeMenuItem(
             title: coordinator.isOverlayVisible ? "Hide Chat Window" : "Show Chat Window",
-            action: #selector(toggleOverlayVisibilityAction),
-            keyEquivalent: ""
-        )
-        showHideItem.target = self
-        menu.addItem(showHideItem)
+            action: #selector(toggleOverlayVisibilityAction)
+        ))
 
         if coordinator.settings.presentationMode == .floatingOverlay {
-            let lockItem = NSMenuItem(
+            menu.addItem(makeMenuItem(
                 title: coordinator.settings.isOverlayClickThrough ? "Unlock Overlay (Move / Resize)" : "Lock Overlay (Click-Through)",
-                action: #selector(toggleClickThroughAction),
-                keyEquivalent: ""
-            )
-            lockItem.target = self
-            menu.addItem(lockItem)
+                action: #selector(toggleClickThroughAction)
+            ))
         } else {
-            let pinItem = NSMenuItem(
+            menu.addItem(makeMenuItem(
                 title: coordinator.settings.companionAlwaysOnTop ? "Unpin Companion Window" : "Pin Companion Always on Top",
-                action: #selector(togglePinCompanionAction),
-                keyEquivalent: ""
-            )
-            pinItem.target = self
-            menu.addItem(pinItem)
+                action: #selector(togglePinCompanionAction)
+            ))
         }
 
         if DisplayManager.availableDisplays().count >= 2 {
-            let moveItem = NSMenuItem(
+            menu.addItem(makeMenuItem(
                 title: "Move Chat Window to 2nd Monitor",
-                action: #selector(moveToSecondMonitorAction),
-                keyEquivalent: ""
-            )
-            moveItem.target = self
-            menu.addItem(moveItem)
+                action: #selector(moveToSecondMonitorAction)
+            ))
         }
 
-        let calibrateItem = NSMenuItem(
-            title: "Calibrate Chat Region…",
-            action: #selector(calibrateAction),
-            keyEquivalent: ""
-        )
-        calibrateItem.target = self
-        menu.addItem(calibrateItem)
-
-        let clearItem = NSMenuItem(
-            title: "Clear Chat Feed",
-            action: #selector(clearFeedAction),
-            keyEquivalent: ""
-        )
-        clearItem.target = self
-        menu.addItem(clearItem)
+        menu.addItem(makeMenuItem(title: "Calibrate Chat Region…", action: #selector(calibrateAction)))
+        menu.addItem(makeMenuItem(title: "Clear Chat Feed", action: #selector(clearFeedAction)))
 
         menu.addItem(.separator())
 
-        // Source Language submenu
         let langMenu = NSMenu()
         for lang in SEALanguage.allCases {
-            let item = NSMenuItem(title: lang.displayName, action: #selector(selectSourceLanguage(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = lang.rawValue
-            item.state = coordinator.settings.sourceLanguage == lang ? .on : .off
-            langMenu.addItem(item)
+            langMenu.addItem(makeMenuItem(
+                title: lang.displayName,
+                action: #selector(selectSourceLanguage(_:)),
+                representedObject: lang,
+                state: coordinator.settings.sourceLanguage == lang ? .on : .off
+            ))
         }
-        let langMenuItem = NSMenuItem(title: "Source Language: \(coordinator.settings.sourceLanguage.shortBadge)", action: nil, keyEquivalent: "")
+        let langMenuItem = makeMenuItem(title: "Source Language: \(coordinator.settings.sourceLanguage.shortBadge)")
         langMenuItem.submenu = langMenu
         menu.addItem(langMenuItem)
 
-        let settingsItem = NSMenuItem(
+        menu.addItem(makeMenuItem(
             title: "Settings & SEA Language Packs…",
             action: #selector(openSettingsAction),
-            keyEquivalent: ","
-        )
-        settingsItem.target = self
-        menu.addItem(settingsItem)
+            key: ","
+        ))
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(
-            title: "Quit LOL Translate",
-            action: #selector(quitAction),
-            keyEquivalent: "q"
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
+        menu.addItem(makeMenuItem(title: "Quit LOL Translate", action: #selector(quitAction), key: "q"))
     }
 
     // MARK: - Main Application Menu (enables Cmd+C/V/A, Cmd+W, Cmd+,, Cmd+Q)
@@ -296,22 +279,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
-        // App Menu
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
-        settingsItem.target = self
-        appMenu.addItem(settingsItem)
+        appMenu.addItem(makeMenuItem(title: "Settings…", action: #selector(openSettingsAction), key: ","))
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "Hide LOL Translate", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
         appMenu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "Quit LOL Translate", action: #selector(quitAction), keyEquivalent: "q")
-        quitItem.target = self
-        appMenu.addItem(quitItem)
+        appMenu.addItem(makeMenuItem(title: "Quit LOL Translate", action: #selector(quitAction), key: "q"))
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // Edit Menu (for copy/paste inside Settings & Companion Window)
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
@@ -321,7 +298,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
-        // Window Menu
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
@@ -335,33 +311,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Actions
 
     @objc private func toggleCaptureAction() {
-        Task {
-            await appController.coordinator.toggleCapture()
-            appController.syncDisplayWindows()
-        }
+        Task { await appController.coordinator.toggleCapture() }
     }
 
     @objc private func selectDisplayMode(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let mode = DisplayPresentationMode(rawValue: raw) else { return }
+        guard let mode = sender.representedObject as? DisplayPresentationMode else { return }
         appController.coordinator.settings.presentationMode = mode
         appController.coordinator.setOverlayVisible(true)
-        appController.syncDisplayWindows()
     }
 
     @objc private func toggleOverlayVisibilityAction() {
         appController.coordinator.toggleOverlayVisibility()
-        appController.syncDisplayWindows()
     }
 
     @objc private func toggleClickThroughAction() {
         appController.coordinator.toggleOverlayClickThrough()
-        appController.syncDisplayWindows()
     }
 
     @objc private func togglePinCompanionAction() {
         appController.coordinator.settings.companionAlwaysOnTop.toggle()
-        appController.syncDisplayWindows()
     }
 
     @objc private func moveToSecondMonitorAction() {
@@ -374,12 +342,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func clearFeedAction() {
         appController.coordinator.clearMessages()
-        appController.syncDisplayWindows()
     }
 
     @objc private func selectSourceLanguage(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let lang = SEALanguage(rawValue: raw) else { return }
+        guard let lang = sender.representedObject as? SEALanguage else { return }
         appController.coordinator.settings.sourceLanguage = lang
     }
 

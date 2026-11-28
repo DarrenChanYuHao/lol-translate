@@ -66,7 +66,7 @@ public struct ChatLineParser: Sendable {
     ]
 
     /// Very short universal LoL chat tokens & English gaming slang that don't need translation.
-    private static let universalGamingTokens: Set<String> = [
+    public static let universalGamingTokens: Set<String> = [
         "gg", "ggwp", "bg", "wp", "glhf", "gl", "hf", "ff", "ff15", "ff20", "go next",
         "mb", "ty", "thx", "np", "yw", "omw", "brb", "afk", "ss", "mia",
         "top", "jg", "jng", "mid", "bot", "adc", "sup", "supp",

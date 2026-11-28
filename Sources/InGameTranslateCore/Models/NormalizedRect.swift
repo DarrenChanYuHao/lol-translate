@@ -43,28 +43,4 @@ public struct NormalizedRect: Codable, Equatable, Sendable {
             height: max(1, floor(c.height * size.height))
         )
     }
-
-    /// Creates a normalized top-left-origin rect from an AppKit bottom-left-origin `CGRect` inside a container frame.
-    public static func fromBottomLeftRect(_ rect: CGRect, in containerSize: CGSize) -> NormalizedRect {
-        guard containerSize.width > 0, containerSize.height > 0 else {
-            return .defaultLeagueChat
-        }
-        let topLeftY = containerSize.height - (rect.origin.y + rect.size.height)
-        return NormalizedRect(
-            x: rect.origin.x / containerSize.width,
-            y: topLeftY / containerSize.height,
-            width: rect.size.width / containerSize.width,
-            height: rect.size.height / containerSize.height
-        ).clamped()
-    }
-
-    /// Converts back to an AppKit bottom-left-origin `CGRect` inside a container size.
-    public func toBottomLeftRect(in containerSize: CGSize) -> CGRect {
-        let c = clamped()
-        let rectW = c.width * containerSize.width
-        let rectH = c.height * containerSize.height
-        let rectX = c.x * containerSize.width
-        let rectY = containerSize.height - (c.y * containerSize.height) - rectH
-        return CGRect(x: rectX, y: rectY, width: rectW, height: rectH)
-    }
 }

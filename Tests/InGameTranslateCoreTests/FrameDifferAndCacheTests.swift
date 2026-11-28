@@ -26,25 +26,22 @@ struct FrameDifferAndCacheTests {
         let hit = await cache.get(source: .vietnamese, text: "  giúp mid  ")
         #expect(hit == "Help mid")
 
-        // Adding a third item should evict Thai (least recently used since Vietnamese was just read)
         await cache.set(source: .indonesian, text: "bantu bot", translation: "Help bot")
         #expect(await cache.count == 2)
         #expect(await cache.get(source: .thai, text: "ช่วยกลาง") == nil)
         #expect(await cache.get(source: .vietnamese, text: "giúp mid") == "Help mid")
     }
 
-    @Test("NormalizedRect round-trips between top-left and bottom-left AppKit coordinates")
-    func normalizedRectRoundTrip() {
-        let container = CGSize(width: 1920, height: 1080)
-        let original = NormalizedRect(x: 0.1, y: 0.5, width: 0.3, height: 0.25)
+    @Test("NormalizedRect clamps bounds and converts to top-left pixel rects")
+    func normalizedRectTopLeftConversion() {
+        let container = CGSize(width: 2000, height: 1000)
+        let outOfBounds = NormalizedRect(x: -0.2, y: 0.95, width: 0.3, height: 0.25)
+        let rect = outOfBounds.toTopLeftRect(in: container)
 
-        let bottomLeft = original.toBottomLeftRect(in: container)
-        let roundTripped = NormalizedRect.fromBottomLeftRect(bottomLeft, in: container)
-
-        #expect(abs(roundTripped.x - original.x) < 0.001)
-        #expect(abs(roundTripped.y - original.y) < 0.001)
-        #expect(abs(roundTripped.width - original.width) < 0.001)
-        #expect(abs(roundTripped.height - original.height) < 0.001)
+        #expect(rect.origin.x == 0)
+        #expect(rect.origin.y == 750)
+        #expect(rect.width == 600)
+        #expect(rect.height == 250)
     }
 
     private func makeSolidImage(gray: UInt8) throws -> CGImage {

@@ -3,21 +3,9 @@ import SwiftUI
 
 public struct ChatOverlayView: View {
     @Bindable var coordinator: TranslationPipelineCoordinator
-    let onLockOverlay: () -> Void
 
-    public init(
-        coordinator: TranslationPipelineCoordinator,
-        onLockOverlay: @escaping () -> Void = {}
-    ) {
+    public init(coordinator: TranslationPipelineCoordinator) {
         self.coordinator = coordinator
-        self.onLockOverlay = onLockOverlay
-    }
-
-    private var scrollTrigger: String {
-        let count = coordinator.messages.count
-        let lastID = coordinator.messages.last?.id.uuidString ?? ""
-        let lastTranslated = coordinator.messages.last?.translatedText ?? ""
-        return "\(count)|\(lastID)|\(lastTranslated)"
     }
 
     public var body: some View {
@@ -33,7 +21,6 @@ public struct ChatOverlayView: View {
                     Spacer()
                     Button("Lock") {
                         coordinator.toggleOverlayClickThrough()
-                        onLockOverlay()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.mini)
@@ -47,11 +34,7 @@ public struct ChatOverlayView: View {
             if coordinator.messages.isEmpty {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(
-                            coordinator.isCapturing
-                                ? (coordinator.isWaitingForGame ? Color.yellow : Color.green)
-                                : Color.orange
-                        )
+                        .fill(coordinator.captureState.indicatorColor)
                         .frame(width: 7, height: 7)
                     Text(coordinator.isCapturing ? coordinator.statusMessage : "LOL Translate Paused")
                         .font(.system(size: max(11, settings.overlayFontSize - 1), weight: .medium))
@@ -60,37 +43,19 @@ public struct ChatOverlayView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: !settings.isOverlayClickThrough) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(coordinator.messages) { message in
-                                ChatMessageRow(
-                                    message: message,
-                                    fontSize: settings.overlayFontSize,
-                                    showOriginal: settings.showOriginalText
-                                )
-                                .id(message.id)
-                            }
-                            Color.clear
-                                .frame(height: 1)
-                                .id("overlay-bottom-anchor")
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .defaultScrollAnchor(.bottom)
-                    .onChange(of: scrollTrigger) { _, _ in
-                        Task { @MainActor in
-                            await Task.yield()
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                proxy.scrollTo("overlay-bottom-anchor", anchor: .bottom)
-                            }
-                        }
-                    }
-                    .onAppear {
-                        proxy.scrollTo("overlay-bottom-anchor", anchor: .bottom)
-                    }
+                AutoScrollingMessageList(
+                    messages: coordinator.messages,
+                    showsIndicators: !settings.isOverlayClickThrough,
+                    spacing: 6,
+                    horizontalPadding: 10,
+                    verticalPadding: 8,
+                    anchorID: "overlay-bottom-anchor"
+                ) { message in
+                    ChatMessageRow(
+                        message: message,
+                        fontSize: settings.overlayFontSize,
+                        showOriginal: settings.showOriginalText
+                    )
                 }
             }
         }
@@ -124,7 +89,7 @@ private struct ChatMessageRow: View {
                         .foregroundStyle(.black)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(badgeColor(for: lang), in: RoundedRectangle(cornerRadius: 3))
+                        .background(lang.badgeColor(for: .dark), in: RoundedRectangle(cornerRadius: 3))
                 }
 
                 if let channelBadge = message.channel.badge {
@@ -139,7 +104,7 @@ private struct ChatMessageRow: View {
                         .foregroundStyle(Color(red: 0.62, green: 0.84, blue: 1.0))
                 }
 
-                translatedContent
+                MessageTranslationText(message: message, theme: .darkHUD)
                     .font(.system(size: fontSize, weight: .medium))
             }
 
@@ -151,40 +116,5 @@ private struct ChatMessageRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private var translatedContent: some View {
-        switch message.status {
-        case .translating:
-            Text("Translating…")
-                .italic()
-                .foregroundStyle(.white.opacity(0.6))
-        case .translated, .skippedEnglish:
-            Text(message.translatedText ?? message.originalText)
-                .foregroundStyle(.white)
-        case .packNotInstalled(let lang):
-            Text("Install \(lang.displayName) pack in Settings → SEA Languages")
-                .foregroundStyle(.yellow)
-        case .unsupported(let lang):
-            Text("\(lang.displayName) requires Local Ollama (Settings → SEA Languages)")
-                .foregroundStyle(.orange)
-        case .failed(let reason):
-            Text("Error: \(reason)")
-                .foregroundStyle(.red.opacity(0.9))
-        }
-    }
-
-    private func badgeColor(for language: SEALanguage) -> Color {
-        switch language {
-        case .vietnamese: return Color(red: 1.0, green: 0.78, blue: 0.35)
-        case .thai: return Color(red: 0.68, green: 0.85, blue: 1.0)
-        case .indonesian: return Color(red: 1.0, green: 0.56, blue: 0.56)
-        case .malay: return Color(red: 0.55, green: 0.92, blue: 0.75)
-        case .tagalog: return Color(red: 0.86, green: 0.72, blue: 1.0)
-        case .chineseSimplified, .chineseTraditional: return Color(red: 1.0, green: 0.67, blue: 0.45)
-        case .korean: return Color(red: 0.65, green: 0.72, blue: 1.0)
-        case .auto: return .gray
-        }
     }
 }

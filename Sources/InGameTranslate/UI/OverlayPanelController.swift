@@ -37,14 +37,7 @@ public final class OverlayPanelController: NSObject, NSWindowDelegate {
         super.init()
         self.panel.delegate = self
 
-        let hostingView = NSHostingView(
-            rootView: ChatOverlayView(
-                coordinator: coordinator,
-                onLockOverlay: { [weak self] in
-                    self?.syncWithState()
-                }
-            )
-        )
+        let hostingView = NSHostingView(rootView: ChatOverlayView(coordinator: coordinator))
         hostingView.frame = panel.contentLayoutRect
         hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
@@ -62,8 +55,7 @@ public final class OverlayPanelController: NSObject, NSWindowDelegate {
         panel.ignoresMouseEvents = clickThrough
         panel.isMovableByWindowBackground = !clickThrough
 
-        let activelyAttached = coordinator.isCapturing && !coordinator.isWaitingForGame
-        let hasContentToShow = activelyAttached
+        let hasContentToShow = coordinator.captureState.attachedInfo != nil
             || !coordinator.messages.isEmpty
             || !clickThrough
 

@@ -90,7 +90,7 @@ public final class AppSettings {
     private enum Keys {
         static let sourceLanguage = "settings.sourceLanguage"
         static let captureMode = "settings.captureMode"
-        static let captureROI = "settings.captureROI"
+        static let legacyCaptureROI = "settings.captureROI"
         static let captureFPS = "settings.captureFPS"
         static let overlayOpacity = "settings.overlayOpacity"
         static let overlayFontSize = "settings.overlayFontSize"
@@ -104,10 +104,8 @@ public final class AppSettings {
         static let enhanceContrastForOCR = "settings.enhanceContrastForOCR"
         static let useAppleIntelligenceForSlang = "settings.useAppleIntelligenceForSlang"
         static let fallbackMalayToIndonesian = "settings.fallbackMalayToIndonesian"
-        static let ollamaEnabled = "settings.ollamaEnabled"
-        static let ollamaBaseURL = "settings.ollamaBaseURL"
-        static let ollamaModel = "settings.ollamaModel"
-        static let useOllamaForAllLanguages = "settings.useOllamaForAllLanguages"
+        static let mlxModelID = "settings.mlxModelID"
+        static let useMLXForAllLanguages = "settings.useMLXForAllLanguages"
         static let roiStore = "settings.roiStore"
         static let preferredCaptureDisplayID = "settings.preferredCaptureDisplayID"
         static let presentationMode = "settings.presentationMode"
@@ -124,14 +122,6 @@ public final class AppSettings {
 
     public var captureMode: CaptureTargetMode {
         didSet { defaults.set(captureMode.rawValue, forKey: Keys.captureMode) }
-    }
-
-    public var captureROI: NormalizedRect {
-        didSet {
-            if let data = try? JSONEncoder().encode(captureROI) {
-                defaults.set(data, forKey: Keys.captureROI)
-            }
-        }
     }
 
     public var captureFPS: Double {
@@ -182,35 +172,21 @@ public final class AppSettings {
         didSet { defaults.set(fallbackMalayToIndonesian, forKey: Keys.fallbackMalayToIndonesian) }
     }
 
-    public var ollamaEnabled: Bool {
-        didSet { defaults.set(ollamaEnabled, forKey: Keys.ollamaEnabled) }
+    public var mlxModel: MLXModelPreset {
+        didSet { defaults.set(mlxModel.rawValue, forKey: Keys.mlxModelID) }
     }
 
-    public var ollamaBaseURL: String {
-        didSet { defaults.set(ollamaBaseURL, forKey: Keys.ollamaBaseURL) }
-    }
-
-    public var ollamaModel: String {
-        didSet { defaults.set(ollamaModel, forKey: Keys.ollamaModel) }
-    }
-
-    public var useOllamaForAllLanguages: Bool {
-        didSet { defaults.set(useOllamaForAllLanguages, forKey: Keys.useOllamaForAllLanguages) }
+    public var useMLXForAllLanguages: Bool {
+        didSet { defaults.set(useMLXForAllLanguages, forKey: Keys.useMLXForAllLanguages) }
     }
 
     public var roiStore: ResolutionROIStore {
-        didSet {
-            if let data = try? JSONEncoder().encode(roiStore) {
-                defaults.set(data, forKey: Keys.roiStore)
-            }
-            // Keep legacy fallback synced
-            captureROI = roiStore.fallbackROI
-        }
+        didSet { defaults.setCodable(roiStore, forKey: Keys.roiStore) }
     }
 
-    /// `0` means Auto (Primary display, or whichever display League of Legends is running on).
-    public var preferredCaptureDisplayID: UInt32 {
-        didSet { defaults.set(Int(preferredCaptureDisplayID), forKey: Keys.preferredCaptureDisplayID) }
+    /// `nil` means Auto (Primary display, or whichever display League of Legends is running on).
+    public var preferredCaptureDisplayID: CGDirectDisplayID? {
+        didSet { defaults.set(Int(preferredCaptureDisplayID ?? 0), forKey: Keys.preferredCaptureDisplayID) }
     }
 
     public var presentationMode: DisplayPresentationMode {
@@ -226,128 +202,104 @@ public final class AppSettings {
     }
 
     public var companionFrame: CGRect? {
-        didSet {
-            if let frame = companionFrame {
-                let dict: [String: Double] = [
-                    "x": frame.origin.x,
-                    "y": frame.origin.y,
-                    "w": frame.size.width,
-                    "h": frame.size.height
-                ]
-                defaults.set(dict, forKey: Keys.companionFrame)
-            } else {
-                defaults.removeObject(forKey: Keys.companionFrame)
-            }
-        }
+        didSet { defaults.setRect(companionFrame, forKey: Keys.companionFrame) }
     }
 
     public var overlayFrame: CGRect {
-        didSet {
-            let dict: [String: Double] = [
-                "x": overlayFrame.origin.x,
-                "y": overlayFrame.origin.y,
-                "w": overlayFrame.size.width,
-                "h": overlayFrame.size.height
-            ]
-            defaults.set(dict, forKey: Keys.overlayFrame)
-        }
+        didSet { defaults.setRect(overlayFrame, forKey: Keys.overlayFrame) }
     }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
-        if let rawLang = defaults.string(forKey: Keys.sourceLanguage),
-           let lang = SEALanguage(rawValue: rawLang) {
-            self.sourceLanguage = lang
-        } else {
-            self.sourceLanguage = .auto
-        }
-
-        if let rawMode = defaults.string(forKey: Keys.captureMode),
-           let mode = CaptureTargetMode(rawValue: rawMode) {
-            self.captureMode = mode
-        } else {
-            self.captureMode = .leagueWindow
-        }
-
-        let initialCaptureROI: NormalizedRect
-        if let roiData = defaults.data(forKey: Keys.captureROI),
-           let decoded = try? JSONDecoder().decode(NormalizedRect.self, from: roiData) {
-            initialCaptureROI = decoded.clamped()
-        } else {
-            initialCaptureROI = .defaultLeagueChat
-        }
-        self.captureROI = initialCaptureROI
+        self.sourceLanguage = defaults.enumValue(forKey: Keys.sourceLanguage, default: .auto)
+        self.captureMode = defaults.enumValue(forKey: Keys.captureMode, default: .leagueWindow)
 
         let storedFPS = defaults.double(forKey: Keys.captureFPS)
         self.captureFPS = storedFPS > 0 ? min(max(storedFPS, 1.0), 5.0) : 2.0
 
-        let storedOpacity = defaults.object(forKey: Keys.overlayOpacity) as? Double
-        self.overlayOpacity = storedOpacity ?? 0.78
-
-        let storedFontSize = defaults.object(forKey: Keys.overlayFontSize) as? Double
-        self.overlayFontSize = storedFontSize ?? 13.0
-
-        self.showOriginalText = defaults.object(forKey: Keys.showOriginalText) as? Bool ?? true
-        self.filterSystemMessages = defaults.object(forKey: Keys.filterSystemMessages) as? Bool ?? true
-        self.skipEnglishMessages = defaults.object(forKey: Keys.skipEnglishMessages) as? Bool ?? true
-        self.preferLowLatency = defaults.object(forKey: Keys.preferLowLatency) as? Bool ?? true
+        self.overlayOpacity = defaults.doubleValue(forKey: Keys.overlayOpacity, default: 0.78)
+        self.overlayFontSize = defaults.doubleValue(forKey: Keys.overlayFontSize, default: 13.0)
+        self.showOriginalText = defaults.boolValue(forKey: Keys.showOriginalText, default: true)
+        self.filterSystemMessages = defaults.boolValue(forKey: Keys.filterSystemMessages, default: true)
+        self.skipEnglishMessages = defaults.boolValue(forKey: Keys.skipEnglishMessages, default: true)
+        self.preferLowLatency = defaults.boolValue(forKey: Keys.preferLowLatency, default: true)
 
         let storedMax = defaults.integer(forKey: Keys.maxDisplayedMessages)
         self.maxDisplayedMessages = storedMax > 0 ? storedMax : 10
 
-        self.isOverlayClickThrough = defaults.object(forKey: Keys.isOverlayClickThrough) as? Bool ?? true
-        self.enhanceContrastForOCR = defaults.object(forKey: Keys.enhanceContrastForOCR) as? Bool ?? false
-        self.useAppleIntelligenceForSlang = defaults.object(forKey: Keys.useAppleIntelligenceForSlang) as? Bool ?? true
-        self.fallbackMalayToIndonesian = defaults.object(forKey: Keys.fallbackMalayToIndonesian) as? Bool ?? true
-        self.ollamaEnabled = defaults.object(forKey: Keys.ollamaEnabled) as? Bool ?? false
-        self.ollamaBaseURL = defaults.string(forKey: Keys.ollamaBaseURL) ?? "http://127.0.0.1:11434"
-        self.ollamaModel = defaults.string(forKey: Keys.ollamaModel) ?? "qwen2.5:1.5b"
-        self.useOllamaForAllLanguages = defaults.object(forKey: Keys.useOllamaForAllLanguages) as? Bool ?? false
+        self.isOverlayClickThrough = defaults.boolValue(forKey: Keys.isOverlayClickThrough, default: true)
+        self.enhanceContrastForOCR = defaults.boolValue(forKey: Keys.enhanceContrastForOCR, default: false)
+        self.useAppleIntelligenceForSlang = defaults.boolValue(forKey: Keys.useAppleIntelligenceForSlang, default: true)
+        self.fallbackMalayToIndonesian = defaults.boolValue(forKey: Keys.fallbackMalayToIndonesian, default: true)
+        self.mlxModel = defaults.enumValue(forKey: Keys.mlxModelID, default: .hymt18B)
+        self.useMLXForAllLanguages = defaults.boolValue(forKey: Keys.useMLXForAllLanguages, default: false)
 
-        if let storeData = defaults.data(forKey: Keys.roiStore),
-           let decodedStore = try? JSONDecoder().decode(ResolutionROIStore.self, from: storeData) {
+        if let decodedStore: ResolutionROIStore = defaults.codableValue(forKey: Keys.roiStore) {
             self.roiStore = decodedStore
         } else {
-            self.roiStore = ResolutionROIStore(fallbackROI: initialCaptureROI)
+            let migratedFallback: NormalizedRect = defaults.codableValue(forKey: Keys.legacyCaptureROI) ?? .defaultLeagueChat
+            self.roiStore = ResolutionROIStore(fallbackROI: migratedFallback.clamped())
         }
 
         let storedDisplayID = defaults.integer(forKey: Keys.preferredCaptureDisplayID)
-        self.preferredCaptureDisplayID = storedDisplayID > 0 ? UInt32(storedDisplayID) : 0
+        self.preferredCaptureDisplayID = storedDisplayID > 0 ? CGDirectDisplayID(storedDisplayID) : nil
 
-        if let rawPresentation = defaults.string(forKey: Keys.presentationMode),
-           let mode = DisplayPresentationMode(rawValue: rawPresentation) {
-            self.presentationMode = mode
-        } else {
-            // Default to Companion Window automatically when multiple monitors are connected!
-            self.presentationMode = DisplayManager.availableDisplays().count >= 2 ? .companionWindow : .floatingOverlay
+        let defaultPresentation: DisplayPresentationMode = DisplayManager.availableDisplays().count >= 2
+            ? .companionWindow
+            : .floatingOverlay
+        self.presentationMode = defaults.enumValue(forKey: Keys.presentationMode, default: defaultPresentation)
+        self.companionAlwaysOnTop = defaults.boolValue(forKey: Keys.companionAlwaysOnTop, default: true)
+        self.appAppearance = defaults.enumValue(forKey: Keys.appAppearance, default: .system)
+        self.companionFrame = defaults.rectValue(forKey: Keys.companionFrame, minWidth: 280, minHeight: 200)
+        self.overlayFrame = defaults.rectValue(forKey: Keys.overlayFrame, minWidth: 160, minHeight: 80)
+            ?? CGRect(x: 40, y: 380, width: 420, height: 220)
+    }
+}
+
+private extension UserDefaults {
+    func boolValue(forKey key: String, default fallback: Bool) -> Bool {
+        object(forKey: key) as? Bool ?? fallback
+    }
+
+    func doubleValue(forKey key: String, default fallback: Double) -> Double {
+        object(forKey: key) as? Double ?? fallback
+    }
+
+    func enumValue<T: RawRepresentable>(forKey key: String, default fallback: T) -> T where T.RawValue == String {
+        string(forKey: key).flatMap(T.init(rawValue:)) ?? fallback
+    }
+
+    func codableValue<T: Decodable>(forKey key: String) -> T? {
+        guard let data = data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    func setCodable<T: Encodable>(_ value: T, forKey key: String) {
+        if let data = try? JSONEncoder().encode(value) {
+            set(data, forKey: key)
         }
+    }
 
-        self.companionAlwaysOnTop = defaults.object(forKey: Keys.companionAlwaysOnTop) as? Bool ?? true
-
-        if let rawAppearance = defaults.string(forKey: Keys.appAppearance),
-           let parsedAppearance = AppAppearance(rawValue: rawAppearance) {
-            self.appAppearance = parsedAppearance
-        } else {
-            self.appAppearance = .system
+    func rectValue(forKey key: String, minWidth: Double, minHeight: Double) -> CGRect? {
+        guard let dict = dictionary(forKey: key) as? [String: Double],
+              let x = dict["x"], let y = dict["y"],
+              let w = dict["w"], let h = dict["h"],
+              w >= minWidth, h >= minHeight
+        else {
+            return nil
         }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
 
-        if let cDict = defaults.dictionary(forKey: Keys.companionFrame) as? [String: Double],
-           let x = cDict["x"], let y = cDict["y"],
-           let w = cDict["w"], let h = cDict["h"],
-           w >= 280, h >= 200 {
-            self.companionFrame = CGRect(x: x, y: y, width: w, height: h)
-        } else {
-            self.companionFrame = nil
+    func setRect(_ rect: CGRect?, forKey key: String) {
+        guard let rect else {
+            removeObject(forKey: key)
+            return
         }
-
-        if let frameDict = defaults.dictionary(forKey: Keys.overlayFrame) as? [String: Double],
-           let x = frameDict["x"], let y = frameDict["y"],
-           let w = frameDict["w"], let h = frameDict["h"],
-           w >= 160, h >= 80 {
-            self.overlayFrame = CGRect(x: x, y: y, width: w, height: h)
-        } else {
-            self.overlayFrame = CGRect(x: 40, y: 380, width: 420, height: 220)
-        }
+        set(
+            ["x": rect.origin.x, "y": rect.origin.y, "w": rect.size.width, "h": rect.size.height],
+            forKey: key
+        )
     }
 }

@@ -8,14 +8,12 @@ import SwiftUI
 public final class CompanionWindowController: NSObject, NSWindowDelegate {
     private let window: HideOnCloseWindow
     private let coordinator: TranslationPipelineCoordinator
-    private let onOpenSettings: () -> Void
 
     public init(
         coordinator: TranslationPipelineCoordinator,
         onOpenSettings: @escaping () -> Void
     ) {
         self.coordinator = coordinator
-        self.onOpenSettings = onOpenSettings
 
         let initialFrame = coordinator.settings.companionFrame
             ?? DisplayManager.defaultCompanionFrame()
@@ -48,10 +46,6 @@ public final class CompanionWindowController: NSObject, NSWindowDelegate {
 
         let rootView = CompanionChatView(
             coordinator: coordinator,
-            onTogglePin: { [weak self] in
-                self?.coordinator.settings.companionAlwaysOnTop.toggle()
-                self?.syncWithState()
-            },
             onMoveToSecondMonitor: { [weak self] in
                 self?.moveToSecondaryMonitor()
             },
@@ -97,31 +91,15 @@ public final class CompanionWindowController: NSObject, NSWindowDelegate {
     public func windowDidResize(_ notification: Notification) {
         coordinator.settings.companionFrame = window.frame
     }
-
-    public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if coordinator.settings.presentationMode == .companionWindow {
-            coordinator.setOverlayVisible(false)
-        }
-        sender.orderOut(nil)
-        return false
-    }
 }
 
 private struct CompanionChatView: View {
     @Bindable var coordinator: TranslationPipelineCoordinator
-    let onTogglePin: () -> Void
     let onMoveToSecondMonitor: () -> Void
     let onOpenSettings: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var copiedMessageID: UUID?
-
-    private var scrollTrigger: String {
-        let count = coordinator.messages.count
-        let lastID = coordinator.messages.last?.id.uuidString ?? ""
-        let lastTranslated = coordinator.messages.last?.translatedText ?? ""
-        return "\(count)|\(lastID)|\(lastTranslated)"
-    }
+    @State private var hasMultipleDisplays: Bool = DisplayManager.availableDisplays().count >= 2
 
     var body: some View {
         let settings = coordinator.settings
@@ -134,50 +112,21 @@ private struct CompanionChatView: View {
             if coordinator.messages.isEmpty {
                 emptyState
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(coordinator.messages) { message in
-                                CompanionMessageRow(
-                                    message: message,
-                                    fontSize: settings.overlayFontSize + 1,
-                                    showOriginal: settings.showOriginalText,
-                                    isCopied: copiedMessageID == message.id,
-                                    onCopy: {
-                                        let text = message.translatedText ?? message.originalText
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(text, forType: .string)
-                                        copiedMessageID = message.id
-                                        Task { @MainActor in
-                                            try? await Task.sleep(for: .seconds(1.2))
-                                            if copiedMessageID == message.id {
-                                                copiedMessageID = nil
-                                            }
-                                        }
-                                    }
-                                )
-                                .id(message.id)
-                            }
-                            Color.clear
-                                .frame(height: 1)
-                                .id("companion-bottom-anchor")
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .defaultScrollAnchor(.bottom)
-                    .onChange(of: scrollTrigger) { _, _ in
-                        Task { @MainActor in
-                            await Task.yield()
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                proxy.scrollTo("companion-bottom-anchor", anchor: .bottom)
-                            }
-                        }
-                    }
-                    .onAppear {
-                        proxy.scrollTo("companion-bottom-anchor", anchor: .bottom)
-                    }
+                AutoScrollingMessageList(
+                    messages: coordinator.messages,
+                    showsIndicators: true,
+                    spacing: 8,
+                    horizontalPadding: 14,
+                    verticalPadding: 12,
+                    anchorID: "companion-bottom-anchor"
+                ) { message in
+                    CompanionMessageRow(
+                        message: message,
+                        fontSize: settings.overlayFontSize + 1,
+                        showOriginal: settings.showOriginalText,
+                        isCopied: copiedMessageID == message.id,
+                        onCopy: { copyMessage(message) }
+                    )
                 }
             }
 
@@ -187,12 +136,28 @@ private struct CompanionChatView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .preferredColorScheme(settings.appAppearance.colorScheme)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            hasMultipleDisplays = DisplayManager.availableDisplays().count >= 2
+        }
+    }
+
+    private func copyMessage(_ message: ChatMessage) {
+        let text = message.translatedText ?? message.originalText
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedMessageID = message.id
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.2))
+            if copiedMessageID == message.id {
+                copiedMessageID = nil
+            }
+        }
     }
 
     private var headerBar: some View {
         HStack(alignment: .center, spacing: 8) {
             Circle()
-                .fill(statusDotColor)
+                .fill(coordinator.captureState.indicatorColor)
                 .frame(width: 8, height: 8)
 
             Text(headerSubtitle)
@@ -216,7 +181,9 @@ private struct CompanionChatView: View {
             .tint(coordinator.isCapturing ? .red : .accentColor)
             .controlSize(.small)
 
-            Button(action: onTogglePin) {
+            Button {
+                coordinator.settings.companionAlwaysOnTop.toggle()
+            } label: {
                 Image(systemName: coordinator.settings.companionAlwaysOnTop ? "pin.fill" : "pin.slash")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(coordinator.settings.companionAlwaysOnTop ? Color.accentColor : .secondary)
@@ -276,10 +243,8 @@ private struct CompanionChatView: View {
 
             Spacer()
 
-            if DisplayManager.availableDisplays().count >= 2 {
-                Button {
-                    onMoveToSecondMonitor()
-                } label: {
+            if hasMultipleDisplays {
+                Button(action: onMoveToSecondMonitor) {
                     Image(systemName: "rectangle.righthalf.inset.filled.arrow.right")
                 }
                 .buttonStyle(.borderless)
@@ -298,14 +263,8 @@ private struct CompanionChatView: View {
         .background(.bar)
     }
 
-    private var statusDotColor: Color {
-        if !coordinator.isCapturing { return .orange }
-        return coordinator.isWaitingForGame ? .yellow : .green
-    }
-
     private var headerSubtitle: String {
-        if coordinator.isCapturing && !coordinator.isWaitingForGame,
-           let display = coordinator.activeCaptureDisplayName,
+        if let display = coordinator.activeCaptureDisplayName,
            let res = coordinator.activeCaptureResolution {
             return "Live · \(display) (\(res))"
         }
@@ -313,13 +272,14 @@ private struct CompanionChatView: View {
     }
 
     private var emptyHint: String {
-        if !coordinator.isCapturing {
+        switch coordinator.captureState {
+        case .idle:
             return "Click Start before or during a League match. Keep this window on your 2nd monitor while playing in Fullscreen."
-        }
-        if coordinator.isWaitingForGame {
+        case .waitingForLeague:
             return "Start a match in the League client — translation will attach automatically when the game loads."
+        case .attached:
+            return "Listening for Southeast Asian chat lines. Translated English messages will appear here automatically."
         }
-        return "Listening for Southeast Asian chat lines. Translated English messages will appear here automatically."
     }
 }
 
@@ -342,7 +302,7 @@ private struct CompanionMessageRow: View {
                         .foregroundStyle(colorScheme == .dark ? .black : .white)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
-                        .background(badgeColor(for: lang), in: RoundedRectangle(cornerRadius: 4))
+                        .background(lang.badgeColor(for: colorScheme), in: RoundedRectangle(cornerRadius: 4))
                 }
 
                 if let channelBadge = message.channel.badge {
@@ -374,7 +334,7 @@ private struct CompanionMessageRow: View {
                 }
             }
 
-            translatedContent
+            MessageTranslationText(message: message, theme: .adaptive)
                 .font(.system(size: fontSize, weight: .medium))
                 .textSelection(.enabled)
 
@@ -421,53 +381,5 @@ private struct CompanionMessageRow: View {
         colorScheme == .dark
             ? Color.white.opacity(0.08)
             : Color.black.opacity(0.07)
-    }
-
-    @ViewBuilder
-    private var translatedContent: some View {
-        switch message.status {
-        case .translating:
-            Text("Translating…")
-                .italic()
-                .foregroundStyle(.secondary)
-        case .translated, .skippedEnglish:
-            Text(message.translatedText ?? message.originalText)
-                .foregroundStyle(.primary)
-        case .packNotInstalled(let lang):
-            Text("Install \(lang.displayName) pack in Settings → SEA Languages")
-                .foregroundStyle(.orange)
-        case .unsupported(let lang):
-            Text("\(lang.displayName) requires Local Ollama (Settings → SEA Languages)")
-                .foregroundStyle(.orange)
-        case .failed(let reason):
-            Text("Error: \(reason)")
-                .foregroundStyle(.red)
-        }
-    }
-
-    private func badgeColor(for language: SEALanguage) -> Color {
-        if colorScheme == .dark {
-            switch language {
-            case .vietnamese: return Color(red: 1.0, green: 0.78, blue: 0.35)
-            case .thai: return Color(red: 0.68, green: 0.85, blue: 1.0)
-            case .indonesian: return Color(red: 1.0, green: 0.56, blue: 0.56)
-            case .malay: return Color(red: 0.55, green: 0.92, blue: 0.75)
-            case .tagalog: return Color(red: 0.86, green: 0.72, blue: 1.0)
-            case .chineseSimplified, .chineseTraditional: return Color(red: 1.0, green: 0.67, blue: 0.45)
-            case .korean: return Color(red: 0.65, green: 0.72, blue: 1.0)
-            case .auto: return .gray
-            }
-        } else {
-            switch language {
-            case .vietnamese: return Color(red: 0.82, green: 0.50, blue: 0.05)
-            case .thai: return Color(red: 0.14, green: 0.48, blue: 0.82)
-            case .indonesian: return Color(red: 0.80, green: 0.22, blue: 0.24)
-            case .malay: return Color(red: 0.12, green: 0.58, blue: 0.40)
-            case .tagalog: return Color(red: 0.52, green: 0.28, blue: 0.78)
-            case .chineseSimplified, .chineseTraditional: return Color(red: 0.85, green: 0.40, blue: 0.12)
-            case .korean: return Color(red: 0.28, green: 0.36, blue: 0.82)
-            case .auto: return .gray
-            }
-        }
     }
 }

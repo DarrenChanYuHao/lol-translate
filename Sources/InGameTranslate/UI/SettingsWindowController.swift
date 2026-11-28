@@ -18,11 +18,9 @@ public final class HideOnCloseWindow: NSWindow {
     }
 }
 
-/// Reliable AppKit-hosted Settings window controller so Settings always opens and comes to front
-/// from the Menu Bar, the Companion Window gear button, or clicking the Dock icon,
-/// and closing it only hides Settings without affecting the rest of the app.
+/// AppKit-hosted Settings window controller so Settings always opens cleanly and closing it only hides Settings.
 @MainActor
-public final class SettingsWindowController: NSObject, NSWindowDelegate {
+public final class SettingsWindowController {
     private let window: HideOnCloseWindow
     private let coordinator: TranslationPipelineCoordinator
 
@@ -30,8 +28,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         coordinator: TranslationPipelineCoordinator,
         onCalibrate: @escaping () -> Void,
         onMoveToSecondMonitor: @escaping () -> Void,
-        onResetOverlayPosition: @escaping () -> Void,
-        onSyncOverlay: @escaping () -> Void
+        onResetOverlayPosition: @escaping () -> Void
     ) {
         self.coordinator = coordinator
 
@@ -50,8 +47,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             coordinator: coordinator,
             onCalibrate: onCalibrate,
             onMoveToSecondMonitor: onMoveToSecondMonitor,
-            onResetOverlayPosition: onResetOverlayPosition,
-            onSyncOverlay: onSyncOverlay
+            onResetOverlayPosition: onResetOverlayPosition
         )
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.frame = window.contentLayoutRect
@@ -59,9 +55,6 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.contentView = hostingView
 
         self.window = window
-        super.init()
-        self.window.delegate = self
-
         syncAppearance()
     }
 
@@ -77,10 +70,5 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
-    }
-
-    public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender.orderOut(nil)
-        return false
     }
 }

@@ -45,22 +45,15 @@ public struct LineDeduplicator: Sendable {
         return true
     }
 
-    /// Checks whether a normalized text (such as a translated output) is already virtually identical to a recently seen entry.
-    public func containsSimilarText(_ text: String, threshold: Double = 0.84) -> Bool {
-        let normalized = Self.normalize(text)
-        guard !normalized.isEmpty else { return false }
-        let candidateTokens = Self.tokenize(normalized)
-
-        return entries.contains { existing in
-            if existing.normalizedBody == normalized { return true }
-            if Self.similarity(existing.normalizedBody, normalized) >= threshold { return true }
-            return Self.isContainmentOrTokenOverlap(
-                a: existing.normalizedBody,
-                aTokens: existing.tokens,
-                b: normalized,
-                bTokens: candidateTokens
-            )
+    /// Checks whether two normalized strings are near-duplicates by edit similarity or substring containment.
+    public static func areNearDuplicates(_ a: String, _ b: String, threshold: Double = 0.86) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b || similarity(a, b) >= threshold {
+            return true
         }
+        let shorter = a.count <= b.count ? a : b
+        let longer = a.count <= b.count ? b : a
+        return shorter.count >= 6 && longer.contains(shorter)
     }
 
     public mutating func reset() {

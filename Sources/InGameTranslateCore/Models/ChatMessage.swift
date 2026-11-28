@@ -52,16 +52,7 @@ public struct ParsedChatLine: Equatable, Sendable {
     }
 
     public var displaySender: String? {
-        switch (sender, champion) {
-        case let (s?, c?) where !s.isEmpty && !c.isEmpty:
-            return "\(s) (\(c))"
-        case let (s?, _) where !s.isEmpty:
-            return s
-        case let (_, c?) where !c.isEmpty:
-            return c
-        default:
-            return nil
-        }
+        ChatMessage.formatDisplaySender(sender: sender, champion: champion)
     }
 }
 
@@ -101,7 +92,29 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
         self.status = status
     }
 
+    public init(
+        from parsed: ParsedChatLine,
+        translatedText: String? = nil,
+        detectedLanguage: SEALanguage? = nil,
+        status: MessageTranslationStatus = .translating
+    ) {
+        self.init(
+            gameTimestamp: parsed.gameTimestamp,
+            channel: parsed.channel,
+            sender: parsed.sender,
+            champion: parsed.champion,
+            originalText: parsed.body,
+            translatedText: translatedText,
+            detectedLanguage: detectedLanguage,
+            status: status
+        )
+    }
+
     public var displaySender: String? {
+        Self.formatDisplaySender(sender: sender, champion: champion)
+    }
+
+    public static func formatDisplaySender(sender: String?, champion: String?) -> String? {
         switch (sender, champion) {
         case let (s?, c?) where !s.isEmpty && !c.isEmpty:
             return "\(s) (\(c))"
