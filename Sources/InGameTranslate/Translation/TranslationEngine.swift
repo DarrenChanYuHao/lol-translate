@@ -2,7 +2,7 @@ import Foundation
 import InGameTranslateCore
 import Observation
 
-/// Coordinates all local translation backends, routing, validation, and caching.
+/// Coordinates all local translation backends, routing, terminology hints, validation, and caching.
 @MainActor
 @Observable
 public final class TranslationEngine {
@@ -13,6 +13,7 @@ public final class TranslationEngine {
     private let foundationModels = FoundationModelsTranslator()
     private let mlx = MLXTranslator()
     private let slangGlossary = SEASlangGlossary()
+    private let terminologyGlossary = LoLTerminologyGlossary()
     private let cache = TranslationCache(capacity: 500)
 
     public init(translationService: AppleTranslationService = AppleTranslationService()) {
@@ -68,13 +69,14 @@ public final class TranslationEngine {
         _ body: String,
         from language: SEALanguage,
         settings: AppSettings,
-        parser: ChatLineParser
+        parser: ChatLineParser,
+        recentContext: [String] = []
     ) async throws -> String? {
         if let cached = await cache.get(source: language, text: body) {
             return cached
         }
 
-        let rawTranslation = try await executeRoute(body, from: language, settings: settings)
+        let rawTranslation = try await executeRoute(body, from: language, settings: settings, recentContext: recentContext)
         guard let validated = TranslationValidator.validate(
             original: body,
             translated: rawTranslation,
@@ -92,7 +94,8 @@ public final class TranslationEngine {
     private func executeRoute(
         _ text: String,
         from language: SEALanguage,
-        settings: AppSettings
+        settings: AppSettings,
+        recentContext: [String]
     ) async throws -> String {
         if language == .tagalog, let slangHit = slangGlossary.lookup(text, language: .tagalog) {
             return slangHit
@@ -100,7 +103,7 @@ public final class TranslationEngine {
 
         switch route(for: language, settings: settings) {
         case .mlx(let modelID, _):
-            return try await mlx.translate(text, from: language, modelID: modelID)
+            return try await translateWithMLX(text, from: language, modelID: modelID, recentContext: recentContext)
 
         case .needsMLXSetup(let missing):
             throw LocalTranslationError.unsupportedLanguage(missing)
@@ -113,7 +116,12 @@ public final class TranslationEngine {
                 }
             }
             if packStatus != .installed && mlxStatus.isReady {
-                return try await mlx.translate(text, from: language, modelID: settings.mlxModel.rawValue)
+                return try await translateWithMLX(
+                    text,
+                    from: language,
+                    modelID: settings.mlxModel.rawValue,
+                    recentContext: recentContext
+                )
             }
             return try await translationService.translate(
                 text,
@@ -128,5 +136,23 @@ public final class TranslationEngine {
                 preferLowLatency: settings.preferLowLatency
             )
         }
+    }
+
+    private func translateWithMLX(
+        _ text: String,
+        from language: SEALanguage,
+        modelID: String,
+        recentContext: [String]
+    ) async throws -> String {
+        let terms = terminologyGlossary.matchedTerms(in: text, language: language)
+        let preNormalized = terminologyGlossary.preNormalizeForNonChineseHYMT(text, language: language)
+        return try await mlx.translate(
+            text,
+            from: language,
+            modelID: modelID,
+            preNormalizedText: preNormalized,
+            terms: terms,
+            context: recentContext
+        )
     }
 }

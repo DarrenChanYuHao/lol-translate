@@ -27,7 +27,7 @@ public final class ROICalibrationController {
             backing: .buffered,
             defer: false
         )
-        // Float above League's shielding window level too so you can calibrate even over a live game!
+        // Float above League's shielding window level so calibration works over a live match.
         window.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 2)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isOpaque = false
@@ -86,57 +86,59 @@ private struct ROICalibrationView: View {
         self.screenTitle = screenTitle
         self.onSave = onSave
         self.onCancel = onCancel
-        // SwiftUI coordinates inside GeometryReader are top-left origin!
         self._selectionRect = State(initialValue: initialROI.toTopLeftRect(in: screenSize))
     }
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
-                // Dim backdrop with cutout around selection
                 Canvas { context, size in
-                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.45)))
+                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.48)))
                     context.blendMode = .destinationOut
                     context.fill(Path(selectionRect), with: .color(.white))
                 }
                 .compositingGroup()
 
-                // Selection rectangle border + label
-                Rectangle()
-                    .strokeBorder(Color.cyan, lineWidth: 2.5)
-                    .background(Color.cyan.opacity(0.08))
-                    .frame(width: max(selectionRect.width, 1), height: max(selectionRect.height, 1))
-                    .position(x: selectionRect.midX, y: selectionRect.midY)
+                SelectionReticle(rect: selectionRect)
 
-                // Top instruction bar
+                // Dimension pill anchored neatly beneath the selection box (or above if near screen bottom)
+                let labelY = selectionRect.maxY + 26 < geo.size.height
+                    ? selectionRect.maxY + 18
+                    : max(selectionRect.minY - 18, 24)
+                Text(String(format: "%.0f × %.0f pt", selectionRect.width, selectionRect.height))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.75), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                    .position(x: min(max(selectionRect.midX, 70), geo.size.width - 70), y: labelY)
+
+                // Floating top HUD control bar
                 VStack(spacing: 10) {
-                    Text("Drag a box over the League of Legends chat area")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    Text("Calibrating display: \(screenTitle) — saved automatically for this resolution.")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.82))
+                    VStack(spacing: 3) {
+                        Text("Select the League Chat Area")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("\(screenTitle) · Saved per resolution")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
 
-                    HStack(spacing: 12) {
-                        Text(String(format: "%.0f × %.0f pt", selectionRect.width, selectionRect.height))
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.cyan)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.6), in: Capsule())
-
-                        Button("Reset Default LoL Chat") {
-                            selectionRect = NormalizedRect.defaultLeagueChat.toTopLeftRect(in: geo.size)
+                    HStack(spacing: 10) {
+                        Button("Reset Default") {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                selectionRect = NormalizedRect.defaultLeagueChat.toTopLeftRect(in: geo.size)
+                            }
                         }
                         .buttonStyle(.bordered)
 
-                        Button("Cancel") {
-                            onCancel()
-                        }
-                        .buttonStyle(.bordered)
-                        .keyboardShortcut(.escape, modifiers: [])
+                        Button("Cancel", action: onCancel)
+                            .buttonStyle(.bordered)
+                            .keyboardShortcut(.escape, modifiers: [])
 
-                        Button("Save Chat Area") {
+                        Button("Save Region") {
                             let normalized = NormalizedRect(
                                 x: selectionRect.origin.x / max(geo.size.width, 1),
                                 y: selectionRect.origin.y / max(geo.size.height, 1),
@@ -151,7 +153,12 @@ private struct ROICalibrationView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(0.35), radius: 16, x: 0, y: 8)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 44)
             }
@@ -173,5 +180,43 @@ private struct ROICalibrationView: View {
             )
         }
         .ignoresSafeArea()
+    }
+}
+
+private struct SelectionReticle: View {
+    let rect: CGRect
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.25)
+                .background(Color.accentColor.opacity(0.06))
+
+            // Four corner L-brackets
+            Canvas { ctx, size in
+                let len = min(14, min(size.width, size.height) * 0.25)
+                var path = Path()
+                // Top-left
+                path.move(to: CGPoint(x: 0, y: len))
+                path.addLine(to: .zero)
+                path.addLine(to: CGPoint(x: len, y: 0))
+                // Top-right
+                path.move(to: CGPoint(x: size.width - len, y: 0))
+                path.addLine(to: CGPoint(x: size.width, y: 0))
+                path.addLine(to: CGPoint(x: size.width, y: len))
+                // Bottom-left
+                path.move(to: CGPoint(x: 0, y: size.height - len))
+                path.addLine(to: CGPoint(x: 0, y: size.height))
+                path.addLine(to: CGPoint(x: len, y: size.height))
+                // Bottom-right
+                path.move(to: CGPoint(x: size.width - len, y: size.height))
+                path.addLine(to: CGPoint(x: size.width, y: size.height))
+                path.addLine(to: CGPoint(x: size.width, y: size.height - len))
+
+                ctx.stroke(path, with: .color(.accentColor), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .frame(width: max(rect.width, 1), height: max(rect.height, 1))
+        .position(x: rect.midX, y: rect.midY)
     }
 }

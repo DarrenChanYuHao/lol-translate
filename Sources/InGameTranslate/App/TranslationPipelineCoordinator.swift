@@ -143,6 +143,12 @@ public final class TranslationPipelineCoordinator {
         Task { await frameProcessor.resetStabilizer() }
     }
 
+    #if DEBUG
+    public func seedPreviewMessages(_ previewMessages: [ChatMessage]) {
+        messages = previewMessages
+    }
+    #endif
+
     public func setOverlayVisible(_ visible: Bool) {
         isOverlayVisible = visible
     }
@@ -230,8 +236,15 @@ public final class TranslationPipelineCoordinator {
     }
 
     private func translateMessage(id: UUID, body: String, language: SEALanguage) async {
+        let recentContext = recentTranslatedContext(excluding: id)
         do {
-            guard let translated = try await engine.translate(body, from: language, settings: settings, parser: parser) else {
+            guard let translated = try await engine.translate(
+                body,
+                from: language,
+                settings: settings,
+                parser: parser,
+                recentContext: recentContext
+            ) else {
                 removeMessage(id: id)
                 return
             }
@@ -277,6 +290,23 @@ public final class TranslationPipelineCoordinator {
 
     private func removeMessage(id: UUID) {
         messages.removeAll { $0.id == id }
+    }
+
+    private func recentTranslatedContext(excluding id: UUID, limit: Int = 2, maxAge: TimeInterval = 90) -> [String] {
+        let cutoff = Date().addingTimeInterval(-maxAge)
+        return messages
+            .filter { msg in
+                msg.id != id
+                    && msg.createdAt >= cutoff
+                    && (msg.status == .translated || msg.status == .skippedEnglish)
+            }
+            .compactMap { msg -> String? in
+                guard let text = msg.translatedText?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !text.isEmpty else { return nil }
+                return text
+            }
+            .suffix(limit)
+            .map { $0 }
     }
 
     private func hasDuplicateTranslation(_ normalizedTranslated: String, excluding id: UUID) -> Bool {

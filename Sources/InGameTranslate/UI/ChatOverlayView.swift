@@ -10,111 +10,131 @@ public struct ChatOverlayView: View {
 
     public var body: some View {
         let settings = coordinator.settings
+        let isLightHUD = settings.overlayBackgroundColor.isLight && settings.overlayOpacity >= 0.35
+        let chromeInk: Color = isLightHUD ? .black : .white
+        let textColor = settings.overlayTextColor.swiftUIColor
+        let showRestingBorder = settings.overlayOpacity > 0.02
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             if !settings.isOverlayClickThrough {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                    Image(systemName: "line.3.horizontal")
                         .font(.system(size: 10, weight: .semibold))
-                    Text("Overlay Unlocked — Drag or Resize")
-                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(chromeInk.opacity(0.65))
+                    Text("Drag or resize overlay")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(chromeInk.opacity(0.88))
                     Spacer()
-                    Button("Lock") {
+                    Button {
                         coordinator.toggleOverlayClickThrough()
+                    } label: {
+                        Text("Lock")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor, in: Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.mini)
+                    .buttonStyle(.plain)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color.cyan.opacity(0.28), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(chromeInk.opacity(0.09))
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(chromeInk.opacity(0.12))
+                        .frame(height: 0.5)
+                }
             }
 
             if coordinator.messages.isEmpty {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(coordinator.captureState.indicatorColor)
-                        .frame(width: 7, height: 7)
+                HStack(spacing: 7) {
+                    StatusIndicatorDot(state: coordinator.captureState, size: 6.5)
                     Text(coordinator.isCapturing ? coordinator.statusMessage : "LOL Translate Paused")
                         .font(.system(size: max(11, settings.overlayFontSize - 1), weight: .medium))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(textColor.opacity(0.84))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             } else {
                 AutoScrollingMessageList(
                     messages: coordinator.messages,
                     showsIndicators: !settings.isOverlayClickThrough,
-                    spacing: 6,
+                    spacing: 4,
                     horizontalPadding: 10,
                     verticalPadding: 8,
                     anchorID: "overlay-bottom-anchor"
-                ) { message in
-                    ChatMessageRow(
+                ) { message, _ in
+                    OverlayMessageRow(
                         message: message,
                         fontSize: settings.overlayFontSize,
-                        showOriginal: settings.showOriginalText
+                        showOriginal: settings.showOriginalText,
+                        textColor: textColor,
+                        isLightHUD: isLightHUD
                     )
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.black.opacity(settings.overlayOpacity))
+            RoundedRectangle(cornerRadius: DesignTokens.cornerRadiusL, style: .continuous)
+                .fill(settings.overlayBackgroundColor.swiftUIColor.opacity(settings.overlayOpacity))
         )
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cornerRadiusL, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: DesignTokens.cornerRadiusL, style: .continuous)
                 .strokeBorder(
-                    settings.isOverlayClickThrough ? Color.white.opacity(0.14) : Color.cyan.opacity(0.85),
-                    lineWidth: settings.isOverlayClickThrough ? 1 : 2
+                    settings.isOverlayClickThrough
+                        ? (showRestingBorder ? chromeInk.opacity(0.16) : .clear)
+                        : Color.accentColor.opacity(0.90),
+                    lineWidth: settings.isOverlayClickThrough ? 0.75 : 1.5
                 )
         )
-        .padding(2)
+        .environment(\.colorScheme, isLightHUD ? .light : .dark)
     }
 }
 
-private struct ChatMessageRow: View {
+private struct OverlayMessageRow: View {
     let message: ChatMessage
     let fontSize: Double
     let showOriginal: Bool
+    let textColor: Color
+    let isLightHUD: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if let lang = message.detectedLanguage {
-                    Text(lang.shortBadge)
-                        .font(.system(size: max(9, fontSize - 3.5), weight: .bold, design: .monospaced))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(lang.badgeColor(for: .dark), in: RoundedRectangle(cornerRadius: 3))
+                    LanguageBadge(
+                        language: lang,
+                        style: isLightHUD ? .adaptive : .hud,
+                        fontSize: max(8.5, fontSize - 4)
+                    )
                 }
 
-                if let channelBadge = message.channel.badge {
-                    Text("[\(channelBadge)]")
-                        .font(.system(size: max(10, fontSize - 2), weight: .bold))
-                        .foregroundStyle(message.channel == .all ? Color.red.opacity(0.95) : Color.mint)
-                }
+                ChannelTag(channel: message.channel, isHUD: !isLightHUD)
 
-                if let sender = message.displaySender {
+                if let sender = message.primarySenderName {
                     Text("\(sender):")
                         .font(.system(size: fontSize, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.62, green: 0.84, blue: 1.0))
+                        .foregroundStyle(textColor.opacity(0.76))
                 }
 
-                MessageTranslationText(message: message, theme: .darkHUD)
+                MessageTranslationText(message: message, theme: .darkHUD, hudTextColor: textColor)
                     .font(.system(size: fontSize, weight: .medium))
+                    .shadow(color: isLightHUD ? .clear : .black.opacity(0.55), radius: 1.5, x: 0, y: 1)
             }
 
             if showOriginal {
                 Text(message.originalText)
                     .font(.system(size: max(10, fontSize - 2)))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(textColor.opacity(0.60))
+                    .shadow(color: isLightHUD ? .clear : .black.opacity(0.45), radius: 1, x: 0, y: 0.5)
                     .lineLimit(2)
             }
         }
+        .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

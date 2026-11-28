@@ -8,35 +8,55 @@ struct LanguagesSettingsTab: View {
         @Bindable var settings = coordinator.settings
 
         Form {
-            Section("Source Language & On-Device Engines") {
-                Picker("Incoming Chat Language", selection: $settings.sourceLanguage) {
+            Section {
+                ForEach(SEALanguage.concreteLanguages) { lang in
+                    HStack(spacing: 10) {
+                        LanguageBadge(language: lang, style: .fixedColumn, fontSize: 10.5)
+
+                        Text(lang.displayName)
+                            .font(.body)
+
+                        Spacer()
+
+                        routeBadge(for: coordinator.route(for: lang), requestedLanguage: lang)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Language Backends")
+                    Spacer()
+                    Button("Refresh") {
+                        coordinator.refreshAppleIntelligenceStatus()
+                        Task {
+                            await coordinator.translationService.refreshPackStatuses()
+                            await coordinator.refreshMLXStatus()
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            Section("Engines and Routing") {
+                Picker("Chat Language", selection: $settings.sourceLanguage) {
                     ForEach(SEALanguage.allCases) { lang in
                         Text(lang.displayName).tag(lang)
                     }
                 }
 
-                Toggle("Prefer Low-Latency Apple Translation (macOS 26.4+)", isOn: $settings.preferLowLatency)
-
-                Toggle("Use Apple Intelligence first (Chinese, Vietnamese & Korean)", isOn: $settings.useAppleIntelligenceForSlang)
-                    .disabled(!coordinator.appleIntelligenceStatus.isAvailable)
-                    .onChange(of: settings.useAppleIntelligenceForSlang) { _, _ in
-                        Task { await coordinator.handleTranslationBackendSettingChanged() }
-                    }
-
-                HStack {
-                    Text("Apple Intelligence")
-                    Spacer()
-                    Text(coordinator.appleIntelligenceStatus.label)
-                        .font(.callout)
-                        .foregroundStyle(coordinator.appleIntelligenceStatus.isAvailable ? .green : .secondary)
+                LabeledContent("Apple Intelligence") {
+                    StatusPill(
+                        text: coordinator.appleIntelligenceStatus.label,
+                        tone: coordinator.appleIntelligenceStatus.isAvailable ? .positive : .neutral,
+                        systemImage: coordinator.appleIntelligenceStatus.isAvailable ? "sparkles" : nil
+                    )
                 }
 
-                HStack {
-                    Text("Apple MLX (Tagalog & Malay)")
-                    Spacer()
-                    Text(coordinator.mlxStatus.label)
-                        .font(.callout)
-                        .foregroundStyle(coordinator.mlxStatus.isReady ? Color.green : Color.secondary)
+                LabeledContent("Apple MLX") {
+                    StatusPill(
+                        text: coordinator.mlxStatus.label,
+                        tone: coordinator.mlxStatus.isReady ? .positive : .neutral,
+                        systemImage: coordinator.mlxStatus.isReady ? "bolt.fill" : nil
+                    )
                 }
 
                 Picker("MLX Model", selection: $settings.mlxModel) {
@@ -48,48 +68,21 @@ struct LanguagesSettingsTab: View {
                     Task { await coordinator.handleTranslationBackendSettingChanged(refreshMLX: true) }
                 }
 
-                Toggle("Use Apple MLX for ALL SEA & KR languages (instead of only Tagalog / Malay)", isOn: $settings.useMLXForAllLanguages)
+                Toggle("Low-latency Apple Translation", isOn: $settings.preferLowLatency)
+
+                Toggle("Use Apple Intelligence for ZH, VI, and KR", isOn: $settings.useAppleIntelligenceForSlang)
+                    .disabled(!coordinator.appleIntelligenceStatus.isAvailable)
+                    .onChange(of: settings.useAppleIntelligenceForSlang) { _, _ in
+                        Task { await coordinator.handleTranslationBackendSettingChanged() }
+                    }
+
+                Toggle("Use Apple MLX for all languages", isOn: $settings.useMLXForAllLanguages)
                     .disabled(!coordinator.mlxStatus.isReady)
                     .onChange(of: settings.useMLXForAllLanguages) { _, _ in
                         Task { await coordinator.handleTranslationBackendSettingChanged() }
                     }
 
-                Toggle("Fallback Malay to Apple's Indonesian pack if MLX isn't installed", isOn: $settings.fallbackMalayToIndonesian)
-            }
-
-            Section {
-                ForEach(SEALanguage.concreteLanguages) { lang in
-                    HStack {
-                        Text(lang.shortBadge)
-                            .font(.system(.caption, design: .monospaced).bold())
-                            .frame(width: 44)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
-
-                        Text("\(lang.displayName) → English")
-
-                        Spacer()
-
-                        routeBadge(for: coordinator.route(for: lang), requestedLanguage: lang)
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("SEA & KR Language Backends (100% Local)")
-                    Spacer()
-                    Button("Refresh") {
-                        coordinator.refreshAppleIntelligenceStatus()
-                        Task {
-                            await coordinator.translationService.refreshPackStatuses()
-                            await coordinator.refreshMLXStatus()
-                        }
-                    }
-                    .controlSize(.small)
-                }
-            } footer: {
-                Text("Apple Intelligence & on-device packs handle VI, TH, ID, ZH, and KR; Apple MLX runs fast 4-bit translation locally on Apple Silicon for Tagalog & Malay (or all languages if toggled above).")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Toggle("Fallback Malay to Indonesian pack", isOn: $settings.fallbackMalayToIndonesian)
             }
         }
         .formStyle(.grouped)
@@ -99,26 +92,24 @@ struct LanguagesSettingsTab: View {
     private func routeBadge(for route: TranslationRoute, requestedLanguage: SEALanguage) -> some View {
         switch route {
         case .mlx(_, let isGlobalOverride):
-            Label("Apple MLX", systemImage: isGlobalOverride ? "bolt.fill" : "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .font(.callout)
+            StatusPill(
+                text: "Apple MLX",
+                tone: .positive,
+                systemImage: isGlobalOverride ? "bolt.fill" : "checkmark.circle.fill"
+            )
 
         case .needsMLXSetup:
             Text("Run scripts/setup_mlx.sh")
+                .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
-                .font(.callout)
 
         case .appleIntelligence(let packStatus):
             switch packStatus {
             case .installed:
-                Label("Apple AI (Pack fallback)", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .font(.callout)
+                StatusPill(text: "Apple AI + Pack", tone: .positive, systemImage: "checkmark.circle.fill")
             case .downloadable:
                 HStack(spacing: 8) {
-                    Label("Apple AI", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .font(.callout)
+                    StatusPill(text: "Apple AI", tone: .positive, systemImage: "sparkles")
                     if coordinator.translationService.downloadingLanguage == requestedLanguage {
                         ProgressView().controlSize(.small)
                     } else {
@@ -129,20 +120,17 @@ struct LanguagesSettingsTab: View {
                     }
                 }
             case .checking, .unsupported:
-                Label("Apple AI", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .font(.callout)
+                StatusPill(text: "Apple AI", tone: .positive, systemImage: "sparkles")
             }
 
         case .applePack(let effectiveLanguage, let status):
             if effectiveLanguage != requestedLanguage {
                 let installed = status == .installed
-                Label(
-                    installed ? "Via Indonesian Pack" : "Needs Indonesian Pack",
+                StatusPill(
+                    text: installed ? "Indonesian Pack" : "Needs Indonesian Pack",
+                    tone: installed ? .positive : .warning,
                     systemImage: installed ? "checkmark.circle.fill" : "exclamationmark.circle"
                 )
-                .foregroundStyle(installed ? .green : .orange)
-                .font(.callout)
             } else {
                 packStatusBadge(status, for: effectiveLanguage)
             }
@@ -155,9 +143,7 @@ struct LanguagesSettingsTab: View {
         case .checking:
             ProgressView().controlSize(.small)
         case .installed:
-            Label("Installed", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .font(.callout)
+            StatusPill(text: "Apple Pack", tone: .positive, systemImage: "checkmark.circle.fill")
         case .downloadable:
             if coordinator.translationService.downloadingLanguage == language {
                 ProgressView().controlSize(.small)
@@ -169,8 +155,8 @@ struct LanguagesSettingsTab: View {
             }
         case .unsupported:
             Text("Unsupported")
-                .foregroundStyle(.secondary)
                 .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 }

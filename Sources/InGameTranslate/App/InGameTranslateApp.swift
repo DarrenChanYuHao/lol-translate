@@ -11,7 +11,8 @@ final class AppController {
 
     private(set) lazy var companionController: CompanionWindowController = CompanionWindowController(
         coordinator: coordinator,
-        onOpenSettings: { [weak self] in self?.openSettings() }
+        onOpenSettings: { [weak self] in self?.openSettings() },
+        onCalibrate: { [weak self] in self?.startCalibration() }
     )
 
     private(set) lazy var settingsController: SettingsWindowController = SettingsWindowController(
@@ -366,6 +367,18 @@ enum InGameTranslateEntryPoint {
     @MainActor
     static func main() {
         let app = NSApplication.shared
+        #if DEBUG
+        if let idx = CommandLine.arguments.firstIndex(of: "--ui-snapshot"),
+           idx + 1 < CommandLine.arguments.count {
+            let outDir = CommandLine.arguments[idx + 1]
+            let delegate = UISnapshotDelegate(outputDirectory: outDir)
+            app.delegate = delegate
+            withExtendedLifetime(delegate) {
+                app.run()
+            }
+            return
+        }
+        #endif
         let delegate = AppDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) {

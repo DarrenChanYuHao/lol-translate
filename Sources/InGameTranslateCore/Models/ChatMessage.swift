@@ -114,9 +114,32 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
         Self.formatDisplaySender(sender: sender, champion: champion)
     }
 
+    /// Returns the champion name only when it is distinct from `sender` (avoiding `"Ahri (Ahri)"`).
+    public var distinctChampion: String? {
+        guard let c = champion?.trimmingCharacters(in: .whitespaces), !c.isEmpty else { return nil }
+        guard let s = sender?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+        return s.caseInsensitiveCompare(c) == .orderedSame ? nil : c
+    }
+
+    /// Primary sender label (prefers `sender`, falling back to `champion`).
+    public var primarySenderName: String? {
+        if let s = sender?.trimmingCharacters(in: .whitespaces), !s.isEmpty {
+            return s
+        }
+        if let c = champion?.trimmingCharacters(in: .whitespaces), !c.isEmpty {
+            return c
+        }
+        return nil
+    }
+
     public static func formatDisplaySender(sender: String?, champion: String?) -> String? {
-        switch (sender, champion) {
+        let cleanSender = sender?.trimmingCharacters(in: .whitespaces)
+        let cleanChampion = champion?.trimmingCharacters(in: .whitespaces)
+        switch (cleanSender, cleanChampion) {
         case let (s?, c?) where !s.isEmpty && !c.isEmpty:
+            if s.caseInsensitiveCompare(c) == .orderedSame {
+                return s
+            }
             return "\(s) (\(c))"
         case let (s?, _) where !s.isEmpty:
             return s

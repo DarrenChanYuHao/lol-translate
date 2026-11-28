@@ -47,7 +47,15 @@ public enum MLXStatus: Equatable, Sendable {
 
 private enum WorkerRequest: Encodable {
     case status(model: String)
-    case translate(model: String, fromName: String, fromCode: String, text: String)
+    case translate(
+        model: String,
+        fromName: String,
+        fromCode: String,
+        text: String,
+        preNormalizedText: String?,
+        terms: [TermHint],
+        context: [String]
+    )
     case quit
 
     private enum CodingKeys: String, CodingKey {
@@ -56,6 +64,9 @@ private enum WorkerRequest: Encodable {
         case fromName = "from_name"
         case fromCode = "from_code"
         case text
+        case preNormalizedText = "pre_text"
+        case terms
+        case context
     }
 
     func encode(to encoder: Encoder) throws {
@@ -64,12 +75,21 @@ private enum WorkerRequest: Encodable {
         case .status(let model):
             try container.encode("status", forKey: .op)
             try container.encode(model, forKey: .model)
-        case .translate(let model, let fromName, let fromCode, let text):
+        case .translate(let model, let fromName, let fromCode, let text, let preText, let terms, let context):
             try container.encode("translate", forKey: .op)
             try container.encode(model, forKey: .model)
             try container.encode(fromName, forKey: .fromName)
             try container.encode(fromCode, forKey: .fromCode)
             try container.encode(text, forKey: .text)
+            if let preText, preText != text {
+                try container.encode(preText, forKey: .preNormalizedText)
+            }
+            if !terms.isEmpty {
+                try container.encode(terms, forKey: .terms)
+            }
+            if !context.isEmpty {
+                try container.encode(context, forKey: .context)
+            }
         case .quit:
             try container.encode("quit", forKey: .op)
         }
@@ -144,7 +164,10 @@ public actor MLXTranslator {
     public func translate(
         _ text: String,
         from source: SEALanguage,
-        modelID: String
+        modelID: String,
+        preNormalizedText: String? = nil,
+        terms: [TermHint] = [],
+        context: [String] = []
     ) async throws -> String {
         guard let pythonURL = Self.resolvePythonURL(),
               let workerURL = Self.resolveWorkerScriptURL()
@@ -162,7 +185,10 @@ public actor MLXTranslator {
                     model: modelID,
                     fromName: source.displayName,
                     fromCode: source.localeIdentifier ?? "tl",
-                    text: text
+                    text: text,
+                    preNormalizedText: preNormalizedText,
+                    terms: terms,
+                    context: context
                 )
             )
             if response.ok, let translated = response.translation {

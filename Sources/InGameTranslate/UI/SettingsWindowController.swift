@@ -18,7 +18,7 @@ public final class HideOnCloseWindow: NSWindow {
     }
 }
 
-/// AppKit-hosted Settings window controller so Settings always opens cleanly and closing it only hides Settings.
+/// AppKit-hosted Settings window controller with native macOS sidebar chrome.
 @MainActor
 public final class SettingsWindowController {
     private let window: HideOnCloseWindow
@@ -33,14 +33,19 @@ public final class SettingsWindowController {
         self.coordinator = coordinator
 
         let window = HideOnCloseWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 570),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 660),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "LOL Translate"
+        window.title = "LOL Translate Settings"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = false
+        window.minSize = NSSize(width: 700, height: 540)
+        window.backgroundColor = .windowBackgroundColor
         window.center()
 
         let rootView = SettingsView(
@@ -50,7 +55,8 @@ public final class SettingsWindowController {
             onResetOverlayPosition: onResetOverlayPosition
         )
         let hostingView = NSHostingView(rootView: rootView)
-        hostingView.frame = window.contentLayoutRect
+        hostingView.safeAreaRegions = []
+        hostingView.frame = window.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 780, height: 660)
         hostingView.autoresizingMask = [.width, .height]
         window.contentView = hostingView
 

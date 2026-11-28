@@ -46,17 +46,17 @@ public enum DisplayPresentationMode: String, CaseIterable, Codable, Identifiable
 
     public var displayName: String {
         switch self {
-        case .floatingOverlay: return "Floating Overlay (Same Screen)"
-        case .companionWindow: return "Companion Window (2nd Monitor / Fullscreen)"
+        case .floatingOverlay: return "Floating Overlay"
+        case .companionWindow: return "Companion Window"
         }
     }
 
     public var subtitle: String {
         switch self {
         case .floatingOverlay:
-            return "Translucent click-through HUD floating on top of League (best for single-monitor Borderless mode)."
+            return "Click-through HUD layered over borderless League on one screen."
         case .companionWindow:
-            return "Dedicated scrollable chat window for your second monitor — works seamlessly with Fullscreen League."
+            return "Dedicated scrollable chat window for a second monitor during fullscreen matches."
         }
     }
 }
@@ -70,17 +70,75 @@ public enum CaptureTargetMode: String, CaseIterable, Codable, Identifiable, Send
     public var displayName: String {
         switch self {
         case .leagueWindow: return "League of Legends Window"
-        case .screenRegion: return "Screen Region (Any App / Test)"
+        case .screenRegion: return "Screen Region"
         }
     }
 
     public var subtitle: String {
         switch self {
         case .leagueWindow:
-            return "Captures only the League of Legends game window using your calibrated chat region."
+            return "Attaches to the active League match window and reapplies your calibrated region."
         case .screenRegion:
-            return "Captures your calibrated region on the main display (excludes this app's overlay). Great for testing."
+            return "Captures a fixed display region across any app, useful for testing."
         }
+    }
+}
+
+public struct RGBColor: Codable, Equatable, Sendable {
+    public var red: Double
+    public var green: Double
+    public var blue: Double
+
+    public static let hudMidnight = RGBColor(red: 0.04, green: 0.05, blue: 0.07)
+    public static let hudObsidian = RGBColor(red: 0.00, green: 0.00, blue: 0.00)
+    public static let hudSlate = RGBColor(red: 0.12, green: 0.15, blue: 0.20)
+    public static let hudNavy = RGBColor(red: 0.05, green: 0.11, blue: 0.18)
+    public static let hudLight = RGBColor(red: 0.95, green: 0.96, blue: 0.97)
+
+    public static let textWhite = RGBColor(red: 1.00, green: 1.00, blue: 1.00)
+    public static let textWarm = RGBColor(red: 0.98, green: 0.95, blue: 0.88)
+    public static let textCyan = RGBColor(red: 0.49, green: 0.91, blue: 1.00)
+    public static let textMint = RGBColor(red: 0.55, green: 0.96, blue: 0.76)
+    public static let textAmber = RGBColor(red: 1.00, green: 0.83, blue: 0.40)
+    public static let textCharcoal = RGBColor(red: 0.09, green: 0.10, blue: 0.12)
+
+    public static let backgroundPresets: [(name: String, color: RGBColor)] = [
+        ("Midnight", .hudMidnight),
+        ("Black", .hudObsidian),
+        ("Slate", .hudSlate),
+        ("Navy", .hudNavy),
+        ("Light", .hudLight)
+    ]
+
+    public static let textPresets: [(name: String, color: RGBColor)] = [
+        ("White", .textWhite),
+        ("Cream", .textWarm),
+        ("Cyan", .textCyan),
+        ("Mint", .textMint),
+        ("Amber", .textAmber),
+        ("Charcoal", .textCharcoal)
+    ]
+
+    public init(red: Double, green: Double, blue: Double) {
+        self.red = min(max(red, 0), 1)
+        self.green = min(max(green, 0), 1)
+        self.blue = min(max(blue, 0), 1)
+    }
+
+    public init(swiftUIColor: Color) {
+        let nsColor = NSColor(swiftUIColor).usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0.04, green: 0.05, blue: 0.07, alpha: 1)
+        self.red = Double(nsColor.redComponent)
+        self.green = Double(nsColor.greenComponent)
+        self.blue = Double(nsColor.blueComponent)
+    }
+
+    public var swiftUIColor: Color {
+        Color(red: red, green: green, blue: blue)
+    }
+
+    /// Approximate sRGB relative luminance to choose crisp border, badge, and chrome contrast automatically.
+    public var isLight: Bool {
+        (0.2126 * red + 0.7152 * green + 0.0722 * blue) > 0.55
     }
 }
 
@@ -93,6 +151,8 @@ public final class AppSettings {
         static let legacyCaptureROI = "settings.captureROI"
         static let captureFPS = "settings.captureFPS"
         static let overlayOpacity = "settings.overlayOpacity"
+        static let overlayBackgroundColor = "settings.overlayBackgroundColor"
+        static let overlayTextColor = "settings.overlayTextColor"
         static let overlayFontSize = "settings.overlayFontSize"
         static let showOriginalText = "settings.showOriginalText"
         static let filterSystemMessages = "settings.filterSystemMessages"
@@ -130,6 +190,14 @@ public final class AppSettings {
 
     public var overlayOpacity: Double {
         didSet { defaults.set(overlayOpacity, forKey: Keys.overlayOpacity) }
+    }
+
+    public var overlayBackgroundColor: RGBColor {
+        didSet { defaults.setCodable(overlayBackgroundColor, forKey: Keys.overlayBackgroundColor) }
+    }
+
+    public var overlayTextColor: RGBColor {
+        didSet { defaults.setCodable(overlayTextColor, forKey: Keys.overlayTextColor) }
     }
 
     public var overlayFontSize: Double {
@@ -219,6 +287,8 @@ public final class AppSettings {
         self.captureFPS = storedFPS > 0 ? min(max(storedFPS, 1.0), 5.0) : 2.0
 
         self.overlayOpacity = defaults.doubleValue(forKey: Keys.overlayOpacity, default: 0.78)
+        self.overlayBackgroundColor = defaults.codableValue(forKey: Keys.overlayBackgroundColor) ?? .hudMidnight
+        self.overlayTextColor = defaults.codableValue(forKey: Keys.overlayTextColor) ?? .textWhite
         self.overlayFontSize = defaults.doubleValue(forKey: Keys.overlayFontSize, default: 13.0)
         self.showOriginalText = defaults.boolValue(forKey: Keys.showOriginalText, default: true)
         self.filterSystemMessages = defaults.boolValue(forKey: Keys.filterSystemMessages, default: true)
