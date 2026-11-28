@@ -42,11 +42,11 @@ public enum LeagueWindowMatcher {
 
     /// Returns `true` only for the actual in-game League of Legends match window (`GameClient`),
     /// explicitly rejecting the League Lobby (`LeagueClientUx`) and Riot Client launcher.
-    /// Note: macOS League of Legends renders its game window at `CGShieldingWindowLevel` (e.g. 2147483628),
-    /// not layer 0, so we intentionally do not require `windowLayer == 0`.
+    /// Note: macOS League of Legends renders its game window at `CGShieldingWindowLevel` or layer 1000
+    /// and reports `isOnScreen == false` whenever unfocused or on a fullscreen Space, so we intentionally
+    /// do not require `windowLayer == 0` or `isOnScreen == true` for the dedicated `GameClient` process.
     public static func isLeagueGameWindow(_ window: WindowDescriptor) -> Bool {
-        guard window.isOnScreen,
-              window.frame.width >= 600,
+        guard window.frame.width >= 600,
               window.frame.height >= 400
         else {
             return false
@@ -78,11 +78,12 @@ public enum LeagueWindowMatcher {
         return false
     }
 
-    /// Selects the primary (largest) in-game League of Legends match window if one is active.
+    /// Selects the primary (largest, preferring on-screen) in-game League of Legends match window if one is active.
     public static func findGameWindow(in windows: [WindowDescriptor]) -> WindowDescriptor? {
         windows
             .filter(isLeagueGameWindow)
             .sorted { lhs, rhs in
+                if lhs.isOnScreen != rhs.isOnScreen { return lhs.isOnScreen }
                 let lhsExact = lhs.bundleIdentifier.lowercased().contains("gameclient")
                 let rhsExact = rhs.bundleIdentifier.lowercased().contains("gameclient")
                 if lhsExact != rhsExact { return lhsExact }

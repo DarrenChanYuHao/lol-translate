@@ -104,7 +104,10 @@ public enum TranslationValidator {
         if skipEnglishMessages && ScriptClassifier.isPureLatinOrASCII(original) {
             let normSource = LineDeduplicator.normalize(original)
             let normTranslated = LineDeduplicator.normalize(trimmed)
-            if LineDeduplicator.similarity(normSource, normTranslated) >= 0.88 {
+            let compactSource = normSource.filter { !$0.isWhitespace }
+            let compactTranslated = normTranslated.filter { !$0.isWhitespace }
+            if compactSource == compactTranslated
+                || LineDeduplicator.similarity(normSource, normTranslated) >= 0.88 {
                 return nil
             }
         }

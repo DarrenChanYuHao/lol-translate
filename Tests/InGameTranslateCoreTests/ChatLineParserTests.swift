@@ -52,6 +52,20 @@ struct ChatLineParserTests {
         let helpTip = parser.parse("Type /help for a list of commands")
         #expect(helpTip?.isSystemMessage == true)
 
+        let midQuest = parser.parse("Diana (Diana) Mid Quest Complete!")
+        #expect(midQuest?.isSystemMessage == true)
+
+        let topQuest = parser.parse("Aatrox (Aatrox) Top Quest Complete!")
+        #expect(topQuest?.isSystemMessage == true)
+
+        let unknownEvent = parser.parse("Ekko (Ekko) claimed Feats of Strength!")
+        #expect(unknownEvent?.isSystemMessage == true)
+
+        let allChat = parser.parse("[All] Diana (Diana): putang 1100")
+        #expect(allChat?.isSystemMessage == false)
+        #expect(allChat?.sender == "Diana")
+        #expect(allChat?.body == "putang 1100")
+
         #expect(parser.isSystemText("Xin Zhao is on his way.") == true)
     }
 
@@ -65,7 +79,12 @@ struct ChatLineParserTests {
             "[Teari Diana (Diana): 你好吗",
             "ITeamJ Diana (Diana): 你好吗",
             "iream Diana (Diana): 你好吗",
-            "[Team] Diana: (Diana): 有没有搞错"
+            "[Team] Diana: (Diana): 有没有搞错",
+            "Teamnj Diana (Diana): 舍呢么",
+            "[Tearnj] Diana (Diana): 你在说啥",
+            "[Tearni Diana (Diana): 大佬",
+            "[earnj Diana (Diana): 你才是傻逼",
+            "eami Diana (Diana): 舍呢么"
         ] {
             let parsed = parser.parse(raw)
             #expect(parsed != nil)
@@ -73,6 +92,11 @@ struct ChatLineParserTests {
             #expect(parsed?.sender == "Diana")
             #expect(parsed?.champion == "Diana")
         }
+
+        // Plain chat starting with "tear " (no brackets and no sender colon) must not be stripped as a channel tag.
+        let plainTear = parser.parse("tear is fully stacked")
+        #expect(plainTear?.channel == .unknown)
+        #expect(plainTear?.body == "tear is fully stacked")
     }
 
     @Test("Recognizes universal short LoL shorthand")
@@ -81,6 +105,9 @@ struct ChatLineParserTests {
         #expect(parser.isUniversalGamingShorthand("ff15"))
         #expect(parser.isUniversalGamingShorthand("no f mid"))
         #expect(parser.isUniversalGamingShorthand("omw bot"))
+        #expect(parser.isUniversalGamingShorthand("LeBlanc"))
+        #expect(parser.isUniversalGamingShorthand("Katarina"))
+        #expect(parser.isUniversalGamingShorthand("no flash Kai'Sa"))
         #expect(!parser.isUniversalGamingShorthand("giúp mid với rừng ơi"))
         #expect(!parser.isUniversalGamingShorthand("bantu bot dong jangan farm terus"))
     }
@@ -101,5 +128,7 @@ struct ChatLineParserTests {
         #expect(parser.parse("---") == nil)
         #expect(parser.parse(" ") == nil)
         #expect(parser.parse("26(now)") == nil)
+        #expect(parser.parse("LeBlanc") == nil)
+        #expect(parser.parse("Diana") == nil)
     }
 }

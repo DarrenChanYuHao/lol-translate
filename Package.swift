@@ -19,7 +19,10 @@ let package = Package(
     targets: [
         .target(
             name: "InGameTranslateCore",
-            path: "Sources/InGameTranslateCore"
+            path: "Sources/InGameTranslateCore",
+            resources: [
+                .copy("Resources/latin_lid_model.bin")
+            ]
         ),
         .executableTarget(
             name: "InGameTranslate",
@@ -38,6 +41,14 @@ let package = Package(
             name: "InGameTranslateCoreTests",
             dependencies: ["InGameTranslateCore"],
             path: "Tests/InGameTranslateCoreTests"
+        ),
+        .executableTarget(
+            name: "LIDBenchmark",
+            dependencies: ["InGameTranslateCore"],
+            path: "Tools/LIDBenchmark",
+            linkerSettings: [
+                .linkedFramework("NaturalLanguage")
+            ]
         )
     ]
 )

@@ -69,6 +69,31 @@ struct LineDeduplicatorTests {
         #expect(deduper.acceptIfNew(droppedColon) == false)
         #expect(deduper.acceptIfNew(clipped) == false)
         #expect(deduper.acceptIfNew(garbledSender) == false)
+
+        // Short CJK lines with 1-char OCR jitter, repeated overlap, or dropped-colon merges when chat box reopens
+        let cjkFirst = ParsedChatLine(rawLine: "[Team] Aurora (Aurora): 舍呢么", sender: "Aurora", champion: "Aurora", body: "舍呢么")
+        let cjkJitter = ParsedChatLine(rawLine: "eami Aurora (Aurora): 舍呢公", sender: "eami Aurora", champion: "Aurora", body: "舍呢公")
+        let cjkDoubled = ParsedChatLine(rawLine: "[Team] Aurora (Aurora): 舍呢么 舍呢么", sender: "Aurora", champion: "Aurora", body: "舍呢么 舍呢么")
+        let cjkDroppedColon = ParsedChatLine(rawLine: "Aurora (Aurora) 舍呢么", sender: nil, champion: nil, body: "Aurora (Aurora) 舍呢么")
+        #expect(deduper.acceptIfNew(cjkFirst) == true)
+        #expect(deduper.acceptIfNew(cjkJitter) == false)
+        #expect(deduper.acceptIfNew(cjkDoubled) == false)
+        #expect(deduper.acceptIfNew(cjkDroppedColon) == false)
+
+        // Severe multi-char OCR mutation in the exact same append-only chat slot (e.g. 这么了 -> 泣厶了 right after 傻逼)
+        let line1 = ParsedChatLine(rawLine: "[Team] Briar (Briar): putang ina mo", sender: "Briar", champion: "Briar", body: "putang ina mo")
+        let line2 = ParsedChatLine(rawLine: "[Team] Briar (Briar): 傻逼", sender: "Briar", champion: "Briar", body: "傻逼")
+        let line3 = ParsedChatLine(rawLine: "[Team] Briar (Briar): 这么了", sender: "Briar", champion: "Briar", body: "这么了")
+        let line3Mutated = ParsedChatLine(rawLine: "[Team] Briar (Briar): 泣厶了", sender: "Briar", champion: "Briar", body: "泣厶了")
+        let line4New = ParsedChatLine(rawLine: "[Team] Briar (Briar): 快点打龙", sender: "Briar", champion: "Briar", body: "快点打龙")
+
+        #expect(deduper.acceptIfNew(line1, precededBy: nil) == true)
+        #expect(deduper.acceptIfNew(line2, precededBy: line1) == true)
+        #expect(deduper.acceptIfNew(line3, precededBy: line2) == true)
+        // Mutated OCR in line3's slot right below line2 must be rejected, even with 2/3 characters changed.
+        #expect(deduper.acceptIfNew(line3Mutated, precededBy: line2) == false)
+        // A genuinely new 4th message appearing below line3 must still be accepted.
+        #expect(deduper.acceptIfNew(line4New, precededBy: line3) == true)
     }
 
     @Test("Expires old lines after expiration interval")

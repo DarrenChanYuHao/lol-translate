@@ -195,12 +195,19 @@ public final class CaptureSessionController {
     ) {
         leagueWatchTask?.cancel()
         leagueWatchTask = Task { @MainActor [weak self] in
+            var wasOnScreen = false
+            var onScreenWithoutFramesSince: Date?
+            var frameCountWhenBecameOnScreen = 0
+
             while let self, !Task.isCancelled, self.state.isCapturing, self.settings.captureMode == .leagueWindow {
                 switch self.state {
                 case .idle:
                     return
 
                 case .waitingForLeague:
+                    wasOnScreen = false
+                    onScreenWithoutFramesSince = nil
+                    frameCountWhenBecameOnScreen = 0
                     if await self.tryAttachLeagueGame(onFrame: onFrame, onMatchReset: onMatchReset) {
                         self.statusMessage = "Listening to League match…"
                     }
@@ -209,26 +216,68 @@ public final class CaptureSessionController {
                 case .attached(let currentInfo):
                     let inspection = await self.captureManager.inspectAttachedLeagueWindow()
                     if !inspection.alive {
-                        await self.transitionToWaitingForLeague(onMatchReset: onMatchReset)
-                    } else if let newSize = inspection.frameSize,
-                              newSize.width > 0, newSize.height > 0,
-                              (abs(newSize.width - currentInfo.contentSize.width) > 2
-                               || abs(newSize.height - currentInfo.contentSize.height) > 2) {
-                        let updated = AttachedCaptureInfo(
-                            contentSize: newSize,
-                            displayID: currentInfo.displayID,
-                            displayName: currentInfo.displayName,
-                            scaleFactor: currentInfo.scaleFactor
-                        )
-                        self.state = .attached(updated)
-                        let resolvedROI = self.settings.roiStore.roi(for: newSize)
-                        await self.captureManager.updateROI(
-                            resolvedROI,
-                            fps: self.settings.captureFPS,
-                            contentSizeOverride: newSize
-                        )
+                        if inspection.replacementWindowID != nil,
+                           await self.tryAttachLeagueGame(onFrame: onFrame, onMatchReset: onMatchReset) {
+                            wasOnScreen = false
+                            onScreenWithoutFramesSince = nil
+                            frameCountWhenBecameOnScreen = 0
+                            self.statusMessage = "Listening to League match…"
+                        } else {
+                            await self.transitionToWaitingForLeague(onMatchReset: onMatchReset)
+                        }
+                    } else if inspection.replacementWindowID != nil {
+                        // Loading screen window was replaced by a newer GameClient match window.
+                        if await self.tryAttachLeagueGame(onFrame: onFrame, onMatchReset: onMatchReset) {
+                            wasOnScreen = false
+                            onScreenWithoutFramesSince = nil
+                            frameCountWhenBecameOnScreen = 0
+                            self.statusMessage = "Listening to League match…"
+                        }
+                    } else {
+                        if let newSize = inspection.frameSize,
+                           newSize.width > 0, newSize.height > 0,
+                           (abs(newSize.width - currentInfo.contentSize.width) > 2
+                            || abs(newSize.height - currentInfo.contentSize.height) > 2) {
+                            let updated = AttachedCaptureInfo(
+                                contentSize: newSize,
+                                displayID: currentInfo.displayID,
+                                displayName: currentInfo.displayName,
+                                scaleFactor: currentInfo.scaleFactor
+                            )
+                            self.state = .attached(updated)
+                            let resolvedROI = self.settings.roiStore.roi(for: newSize)
+                            await self.captureManager.updateROI(
+                                resolvedROI,
+                                fps: self.settings.captureFPS,
+                                contentSizeOverride: newSize
+                            )
+                        }
+
+                        // Self-heal stalled SCStream after League's loading-screen -> fullscreen transition
+                        // or after returning from Alt-Tab: if GameClient is on-screen for >= 4s with no new frames,
+                        // transparently re-attach a fresh SCStream without wiping match state.
+                        let health = self.captureManager.streamHealth()
+                        if inspection.isOnScreen {
+                            if !wasOnScreen {
+                                wasOnScreen = true
+                                frameCountWhenBecameOnScreen = health.framesReceived
+                                onScreenWithoutFramesSince = Date()
+                            } else if health.framesReceived > frameCountWhenBecameOnScreen {
+                                onScreenWithoutFramesSince = nil
+                            } else if let stalledSince = onScreenWithoutFramesSince,
+                                      Date().timeIntervalSince(stalledSince) >= 4.0 {
+                                if await self.tryAttachLeagueGame(onFrame: onFrame, onMatchReset: onMatchReset) {
+                                    wasOnScreen = false
+                                    onScreenWithoutFramesSince = nil
+                                    frameCountWhenBecameOnScreen = 0
+                                }
+                            }
+                        } else {
+                            wasOnScreen = false
+                            onScreenWithoutFramesSince = nil
+                        }
                     }
-                    try? await Task.sleep(for: .seconds(2.5))
+                    try? await Task.sleep(for: .seconds(2.0))
                 }
             }
         }

@@ -18,6 +18,7 @@ public final class ChatOCRService: Sendable {
                     request.recognitionLevel = .accurate
                     request.usesLanguageCorrection = true
                     request.automaticallyDetectsLanguage = (sourceLanguage == .auto)
+                    request.customWords = ["[Team]", "[All]", "[Party]"]
 
                     // Filter recognition languages against what this macOS Vision revision supports
                     let supported = (try? request.supportedRecognitionLanguages()) ?? []
@@ -101,7 +102,22 @@ public final class ChatOCRService: Sendable {
         return rows
             .sorted { ($0.first?.box.midY ?? 0) > ($1.first?.box.midY ?? 0) }
             .map { row in
-                row.sorted { $0.box.minX < $1.box.minX }
+                let ordered = row.sorted { $0.box.minX < $1.box.minX }
+                var kept: [Fragment] = []
+                for frag in ordered {
+                    if let prev = kept.last {
+                        let overlapWidth = min(prev.box.maxX, frag.box.maxX) - max(prev.box.minX, frag.box.minX)
+                        let minWidth = min(prev.box.width, frag.box.width)
+                        if minWidth > 0 && (overlapWidth / minWidth) >= 0.50 {
+                            if frag.text.count > prev.text.count {
+                                kept[kept.count - 1] = frag
+                            }
+                            continue
+                        }
+                    }
+                    kept.append(frag)
+                }
+                return kept
                     .map(\.text)
                     .joined(separator: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)

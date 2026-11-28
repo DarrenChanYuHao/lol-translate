@@ -34,29 +34,48 @@ public struct AttachedCaptureInfo: Equatable, Sendable {
     public let scaleFactor: CGFloat
 }
 
+public struct LeagueWindowInspection: Sendable {
+    public let alive: Bool
+    public let isOnScreen: Bool
+    public let frameSize: CGSize?
+    public let replacementWindowID: CGWindowID?
+}
+
 private final class CaptureCallbackBox: Sendable {
-    struct Handlers: Sendable {
+    struct State: Sendable {
         var onFrame: (@Sendable (CGImage) -> Void)?
         var onError: (@Sendable (Error) -> Void)?
+        var framesReceived: Int = 0
+        var lastFrameAt: Date?
     }
 
-    private let lock = OSAllocatedUnfairLock(initialState: Handlers())
+    private let lock = OSAllocatedUnfairLock(initialState: State())
 
     func set(onFrame: (@Sendable (CGImage) -> Void)?, onError: (@Sendable (Error) -> Void)?) {
         lock.withLock { state in
             state.onFrame = onFrame
             state.onError = onError
+            state.framesReceived = 0
+            state.lastFrameAt = nil
         }
     }
 
     func emitFrame(_ image: CGImage) {
-        let handler = lock.withLock { $0.onFrame }
+        let handler = lock.withLock { state -> (@Sendable (CGImage) -> Void)? in
+            state.framesReceived += 1
+            state.lastFrameAt = Date()
+            return state.onFrame
+        }
         handler?(image)
     }
 
     func emitError(_ error: Error) {
         let handler = lock.withLock { $0.onError }
         handler?(error)
+    }
+
+    func health() -> (framesReceived: Int, lastFrameAt: Date?) {
+        lock.withLock { ($0.framesReceived, $0.lastFrameAt) }
     }
 }
 
@@ -93,7 +112,7 @@ public final class ScreenCaptureManager: NSObject {
 
     /// Returns the display ID of the monitor currently hosting League of Legends, if a match window is active.
     public func locateLeagueGameDisplayID() async -> CGDirectDisplayID? {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
               let leagueWindow = Self.findLeagueWindow(in: content.windows)
         else {
             return nil
@@ -102,16 +121,31 @@ public final class ScreenCaptureManager: NSObject {
         return DisplayManager.displayID(for: screen)
     }
 
-    /// Checks if the currently attached League game window is still alive and returns its latest frame size if resized.
-    public func inspectAttachedLeagueWindow() async -> (alive: Bool, frameSize: CGSize?) {
-        guard let attachedWindowID else { return (false, nil) }
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
-            return (false, nil)
+    /// Checks whether the currently attached League game window is still alive (even when unfocused/fullscreen),
+    /// whether it is currently on-screen, its latest frame size, and if a newer GameClient window replaced it.
+    public func inspectAttachedLeagueWindow() async -> LeagueWindowInspection {
+        guard let attachedWindowID else {
+            return LeagueWindowInspection(alive: false, isOnScreen: false, frameSize: nil, replacementWindowID: nil)
         }
-        if let match = content.windows.first(where: { $0.windowID == attachedWindowID && $0.isOnScreen }) {
-            return (true, match.frame.size)
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else {
+            return LeagueWindowInspection(alive: false, isOnScreen: false, frameSize: nil, replacementWindowID: nil)
         }
-        return (false, nil)
+        if let match = content.windows.first(where: { $0.windowID == attachedWindowID }) {
+            let bestWindow = Self.findLeagueWindow(in: content.windows)
+            let replacement = (bestWindow != nil && bestWindow?.windowID != attachedWindowID) ? bestWindow?.windowID : nil
+            return LeagueWindowInspection(
+                alive: true,
+                isOnScreen: match.isOnScreen,
+                frameSize: match.frame.size,
+                replacementWindowID: replacement
+            )
+        }
+        let replacement = Self.findLeagueWindow(in: content.windows)?.windowID
+        return LeagueWindowInspection(alive: false, isOnScreen: false, frameSize: nil, replacementWindowID: replacement)
+    }
+
+    public func streamHealth() -> (framesReceived: Int, lastFrameAt: Date?) {
+        callbacks.health()
     }
 
     @discardableResult
@@ -132,7 +166,10 @@ public final class ScreenCaptureManager: NSObject {
 
         let shareableContent: SCShareableContent
         do {
-            shareableContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            shareableContent = try await SCShareableContent.excludingDesktopWindows(
+                false,
+                onScreenWindowsOnly: mode != .leagueWindow
+            )
         } catch {
             throw CaptureError.permissionDenied
         }

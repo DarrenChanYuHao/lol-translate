@@ -19,10 +19,16 @@ public final class TranslationPipelineCoordinator {
     public private(set) var framesSkipped: Int = 0
     private var ocrError: String?
 
+    private struct SeenTranslation {
+        let sender: String?
+        let normalizedText: String
+    }
+
     private let frameProcessor = FrameOCRProcessor()
     private let parser = ChatLineParser()
     private let detector = SEALanguageDetector()
     private var deduplicator = LineDeduplicator(maxHistory: 300, similarityThreshold: 0.78, expirationInterval: 3600)
+    private var seenTranslations: [SeenTranslation] = []
 
     public init(
         settings: AppSettings = AppSettings(),
@@ -111,6 +117,7 @@ public final class TranslationPipelineCoordinator {
             onMatchReset: { [weak self] in
                 guard let self else { return }
                 self.deduplicator.reset()
+                self.seenTranslations.removeAll()
                 Task { await self.frameProcessor.resetAll() }
             }
         )
@@ -139,6 +146,7 @@ public final class TranslationPipelineCoordinator {
     public func clearMessages() {
         messages.removeAll()
         deduplicator.reset()
+        seenTranslations.removeAll()
         lastRawOCRLines.removeAll()
         Task { await frameProcessor.resetStabilizer() }
     }
@@ -195,12 +203,13 @@ public final class TranslationPipelineCoordinator {
         }
     }
 
-    private func processConfirmedLines(_ confirmedLines: [ParsedChatLine]) async {
-        for parsed in confirmedLines {
+    private func processConfirmedLines(_ confirmedLines: [ConfirmedChatLine]) async {
+        for item in confirmedLines {
+            let parsed = item.line
             if settings.filterSystemMessages && parsed.isSystemMessage {
                 continue
             }
-            guard deduplicator.acceptIfNew(parsed) else { continue }
+            guard deduplicator.acceptIfNew(parsed, precededBy: item.precedingLine) else { continue }
             await processParsedLine(parsed)
         }
     }
@@ -229,47 +238,60 @@ public final class TranslationPipelineCoordinator {
             return
 
         case .sea(let language):
-            let message = ChatMessage(from: parsed, detectedLanguage: language, status: .translating)
-            appendMessage(message)
-            await translateMessage(id: message.id, body: parsed.body, language: language)
+            await translateAndAppend(parsed: parsed, language: language)
         }
     }
 
-    private func translateMessage(id: UUID, body: String, language: SEALanguage) async {
-        let recentContext = recentTranslatedContext(excluding: id)
+    private func translateAndAppend(parsed: ParsedChatLine, language: SEALanguage) async {
+        let recentContext = recentTranslatedContext()
         do {
             guard let translated = try await engine.translate(
-                body,
+                parsed.body,
                 from: language,
                 settings: settings,
                 parser: parser,
                 recentContext: recentContext
             ) else {
-                removeMessage(id: id)
                 return
             }
 
+            let speaker = parsed.champion ?? parsed.sender
             let normalizedTranslated = LineDeduplicator.normalize(translated)
-            if hasDuplicateTranslation(normalizedTranslated, excluding: id) {
-                removeMessage(id: id)
+            if hasSeenDuplicateTranslation(normalizedTranslated, sender: speaker) {
                 return
             }
 
-            updateMessage(id: id) { msg in
-                msg.translatedText = translated
-                msg.status = .translated
+            let normalizedSender = speaker.map { LineDeduplicator.normalize($0) }.flatMap { $0.isEmpty ? nil : $0 }
+            seenTranslations.append(SeenTranslation(sender: normalizedSender, normalizedText: normalizedTranslated))
+            if seenTranslations.count > 200 {
+                seenTranslations.removeFirst(seenTranslations.count - 200)
             }
+
+            appendMessage(
+                ChatMessage(
+                    from: parsed,
+                    translatedText: translated,
+                    detectedLanguage: language,
+                    status: .translated
+                )
+            )
         } catch let error as LocalTranslationError {
             switch error {
             case .packNotInstalled(let missingLang):
-                updateMessage(id: id) { $0.status = .packNotInstalled(missingLang) }
+                appendMessage(ChatMessage(from: parsed, detectedLanguage: language, status: .packNotInstalled(missingLang)))
             case .unsupportedLanguage(let unsupportedLang):
-                updateMessage(id: id) { $0.status = .unsupported(unsupportedLang) }
+                appendMessage(ChatMessage(from: parsed, detectedLanguage: language, status: .unsupported(unsupportedLang)))
             case .sessionUnavailable(let reason), .translationFailed(let reason):
-                updateMessage(id: id) { $0.status = .failed(reason) }
+                appendMessage(ChatMessage(from: parsed, detectedLanguage: language, status: .failed(reason)))
             }
         } catch {
-            updateMessage(id: id) { $0.status = .failed(error.localizedDescription) }
+            appendMessage(
+                ChatMessage(
+                    from: parsed,
+                    detectedLanguage: language,
+                    status: .failed(error.localizedDescription)
+                )
+            )
         }
     }
 
@@ -283,21 +305,11 @@ public final class TranslationPipelineCoordinator {
         }
     }
 
-    private func updateMessage(id: UUID, mutate: (inout ChatMessage) -> Void) {
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        mutate(&messages[index])
-    }
-
-    private func removeMessage(id: UUID) {
-        messages.removeAll { $0.id == id }
-    }
-
-    private func recentTranslatedContext(excluding id: UUID, limit: Int = 2, maxAge: TimeInterval = 90) -> [String] {
+    private func recentTranslatedContext(limit: Int = 2, maxAge: TimeInterval = 90) -> [String] {
         let cutoff = Date().addingTimeInterval(-maxAge)
         return messages
             .filter { msg in
-                msg.id != id
-                    && msg.createdAt >= cutoff
+                msg.createdAt >= cutoff
                     && (msg.status == .translated || msg.status == .skippedEnglish)
             }
             .compactMap { msg -> String? in
@@ -309,15 +321,17 @@ public final class TranslationPipelineCoordinator {
             .map { $0 }
     }
 
-    private func hasDuplicateTranslation(_ normalizedTranslated: String, excluding id: UUID) -> Bool {
+    /// Deduplicates re-OCR'd chat history lines across the full match when opening the chat box,
+    /// scoped per sender with strict full-string similarity (no substring containment).
+    private func hasSeenDuplicateTranslation(_ normalizedTranslated: String, sender: String?) -> Bool {
         guard !normalizedTranslated.isEmpty else { return false }
-        return messages.contains { existing in
-            guard existing.id != id,
-                  let existingTranslated = existing.translatedText else {
+        let normalizedSender = sender.map { LineDeduplicator.normalize($0) }.flatMap { $0.isEmpty ? nil : $0 }
+        return seenTranslations.contains { existing in
+            if let normalizedSender, let existingSender = existing.sender, normalizedSender != existingSender {
                 return false
             }
-            let normExisting = LineDeduplicator.normalize(existingTranslated)
-            return LineDeduplicator.areNearDuplicates(normExisting, normalizedTranslated, threshold: 0.86)
+            return existing.normalizedText == normalizedTranslated
+                || LineDeduplicator.similarity(existing.normalizedText, normalizedTranslated) >= 0.88
         }
     }
 }

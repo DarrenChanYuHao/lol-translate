@@ -31,6 +31,9 @@ fi
 if [[ -f "${ROOT_DIR}/Resources/AppIcon.icns" ]]; then
     cp "${ROOT_DIR}/Resources/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 fi
+if [[ -f "${ROOT_DIR}/Sources/InGameTranslateCore/Resources/latin_lid_model.bin" ]]; then
+    cp "${ROOT_DIR}/Sources/InGameTranslateCore/Resources/latin_lid_model.bin" "${RESOURCES_DIR}/latin_lid_model.bin"
+fi
 
 # Sign with Apple Development certificate if available so macOS Screen Recording permissions persist across rebuilds.
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"

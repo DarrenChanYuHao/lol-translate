@@ -60,9 +60,37 @@ public struct ChatLineParser: Sendable {
         "hextech drake",
         "chemtech drake",
         "elder dragon",
+        "atakhan",
+        "blood petals",
+        "feats of strength",
+        "quest complete",
+        "has reached level",
         "alive -",
         "ready -",
         "respawning in"
+    ]
+
+    /// League of Legends champion names (compact lowercase without spaces/apostrophes) so standalone
+    /// champion callouts like "LeBlanc", "Katarina", or "no flash Kaisa" are never misrouted for translation.
+    public static let championNames: Set<String> = [
+        "aatrox", "ahri", "akali", "akshan", "alistar", "ambessa", "amumu", "anivia", "annie", "aphelios",
+        "ashe", "aurelionsol", "aurora", "azir", "bard", "belveth", "blitzcrank", "brand", "braum", "briar",
+        "caitlyn", "camille", "cassiopeia", "chogath", "corki", "darius", "diana", "drmundo", "mundo", "draven",
+        "ekko", "elise", "evelynn", "ezreal", "fiddlesticks", "fiora", "fizz", "galio", "gangplank", "garen",
+        "gnar", "gragas", "graves", "gwen", "hecarim", "heimerdinger", "hwei", "illaoi", "irelia", "ivern",
+        "janna", "jarvan", "jarvaniv", "jax", "jayce", "jhin", "jinx", "kaisa", "kalista", "karma",
+        "karthus", "kassadin", "katarina", "kayle", "kayn", "kennen", "khazix", "kindred", "kled", "kogmaw",
+        "ksante", "leblanc", "leesin", "leona", "lillia", "lissandra", "lucian", "lulu", "lux", "malphite",
+        "malzahar", "maokai", "masteryi", "mel", "milio", "missfortune", "mordekaiser", "morgana", "naafiri", "nami",
+        "nasus", "nautilus", "neeko", "nidalee", "nilah", "nocturne", "nunu", "olaf", "orianna", "ornn",
+        "pantheon", "poppy", "pyke", "qiyana", "quinn", "rakan", "rammus", "reksai", "rell", "renata",
+        "renataglasc", "renekton", "rengar", "riven", "rumble", "ryze", "samira", "sejuani", "senna", "seraphine",
+        "sett", "shaco", "shen", "shyvana", "singed", "sion", "sivir", "skarner", "smolder", "sona",
+        "soraka", "swain", "sylas", "syndra", "tahmkench", "taliyah", "talon", "taric", "teemo", "thresh",
+        "tristana", "trundle", "tryndamere", "twistedfate", "twitch", "udyr", "urgot", "varus", "vayne", "veigar",
+        "velkoz", "vex", "vi", "viego", "viktor", "vladimir", "volibear", "warwick", "wukong", "xayah",
+        "xerath", "xinzhao", "yasuo", "yone", "yorick", "yunara", "yuumi", "zaahen", "zac", "zed",
+        "zeri", "ziggs", "zilean", "zoe", "zyra"
     ]
 
     /// Very short universal LoL chat tokens & English gaming slang that don't need translation.
@@ -108,23 +136,33 @@ public struct ChatLineParser: Sendable {
             remaining = String(remaining[tsMatch.range.upperBound...]).trimmingCharacters(in: .whitespaces)
         }
 
-        // 2. Extract channel prefix like "[All]", "[Party]", "[Team]" — case-insensitive & resilient to OCR bracket glitches
-        //    such as "[Teami", "iTeami", "[Teamil", "[Team|", "[Team!", "[TeamJ", "[Teari", "ITeamJ", "iream", "Ireami"
-        if let chMatch = remaining.firstMatch(of: /^[\[\(iI1l|!]?(all|party|team[iIlJ1!|]*|tear[iIl1]|iream[iIl1]?)[\]\)\|!iIlJ1]*\s+/.ignoresCase()) {
-            let tag = chMatch.output.1.lowercased()
-            if tag.hasPrefix("all") {
-                channel = .all
-            } else if tag.hasPrefix("party") {
-                channel = .party
-            } else {
-                channel = .team
+        // 2. Extract channel prefix like "[All]", "[Party]", "[Team]" — resilient to Vision OCR bracket/glyph glitches
+        //    including ROI left-edge clipping of "[T" ("eami", "[earnj") and "m]" read as "mnj", "rnj", "rni", "mi", "mJ".
+        let hasLikelySenderColon = remaining.firstIndex(of: ":").map {
+            remaining.distance(from: remaining.startIndex, to: $0) <= 52
+        } ?? false
+        if let chMatch = remaining.firstMatch(of: /^([\[\(iI1l|!]?)(a[l1I]{2}|part[yv]|[tT1iIlr]ea(?:m|rn|mn|nn|r|n)[iIjJl1!|]*|ea(?:m|rn|mn|nn)[iIjJl1!|]*)([\]\)\|!iIjJl1]*)\s+/.ignoresCase()) {
+            let leadingBracket = !chMatch.output.1.isEmpty
+            let tag = chMatch.output.2.lowercased()
+            let trailingBracket = !chMatch.output.3.isEmpty
+            if hasLikelySenderColon || leadingBracket || trailingBracket {
+                if tag.hasPrefix("a") {
+                    channel = .all
+                } else if tag.hasPrefix("part") {
+                    channel = .party
+                } else {
+                    channel = .team
+                }
+                remaining = String(remaining[chMatch.range.upperBound...]).trimmingCharacters(in: .whitespaces)
             }
-            remaining = String(remaining[chMatch.range.upperBound...]).trimmingCharacters(in: .whitespaces)
         }
 
-        // 3. Detect system messages before colon parsing (some pings contain colons like "Ahri (R): Ready")
+        // 3. Detect system messages before colon parsing (some pings contain colons like "Ahri (R): Ready",
+        //    and all Riot event announcements follow "Player (Champion) <event>" without a channel tag or colon).
         let lowerRemaining = remaining.lowercased()
-        let isSystem = Self.isLikelySystemMessage(lowerRemaining)
+        let isColonlessChampionAnnouncement = channel == .unknown
+            && remaining.firstMatch(of: /^.{1,36}?\s*\([^()]{2,24}\)\s+[^:].+$/) != nil
+        let isSystem = Self.isLikelySystemMessage(lowerRemaining) || isColonlessChampionAnnouncement
 
         // 4. Parse "Sender (Champion): message" (including stray colon glitches like "Sender: (Champion): message") or "Sender: message"
         var sender: String?
@@ -157,12 +195,19 @@ public struct ChatLineParser: Sendable {
         let letterScalars = body.unicodeScalars.filter { CharacterSet.letters.contains($0) }
         guard !letterScalars.isEmpty else { return nil }
 
-        // If there is no sender prefix at all, reject tiny mostly-numeric HUD/timer fragments like "26(now)" or "12s"
+        // If there is no sender prefix or channel tag at all, reject HUD/timer fragments ("26(now)", "12s")
+        // and single-word capitalized proper-noun/nameplate bleed ("LeBlanc", "Diana", "Dragon").
         if sender == nil && champion == nil && !isSystem {
             let hasNonASCII = body.unicodeScalars.contains { $0.value > 0x7F }
             let digitCount = body.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
             if !hasNonASCII && (letterScalars.count < 4 || digitCount >= letterScalars.count) {
                 return nil
+            }
+            if !hasNonASCII && channel == .unknown {
+                let words = body.split(whereSeparator: \.isWhitespace)
+                if words.count == 1, let first = body.first, first.isUppercase {
+                    return nil
+                }
             }
         }
 
@@ -189,14 +234,23 @@ public struct ChatLineParser: Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
 
         if normalized.isEmpty { return true }
-        if Self.universalGamingTokens.contains(normalized) { return true }
+        let compact = normalized.filter { $0.isLetter || $0.isNumber }
+        if Self.universalGamingTokens.contains(normalized) || Self.championNames.contains(compact) {
+            return true
+        }
 
-        // Check if every space-separated token is a universal gaming token or pure number (e.g. "baron 30", "no f mid", "gg wp")
-        let tokens = normalized.split(whereSeparator: { $0.isWhitespace || $0.isPunctuation }).map(String.init)
+        // Check if every space-separated token is a universal gaming token, champion name, or pure number
+        // (e.g. "baron 30", "no f mid", "gg wp", "focus LeBlanc", "no flash Kai'Sa")
+        let strippedApostrophes = normalized
+            .replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: "’", with: "")
+        let tokens = strippedApostrophes.split(whereSeparator: { $0.isWhitespace || $0.isPunctuation }).map(String.init)
         guard !tokens.isEmpty, tokens.count <= 4 else { return false }
 
         return tokens.allSatisfy { token in
-            Self.universalGamingTokens.contains(token) || token.allSatisfy(\.isNumber)
+            Self.universalGamingTokens.contains(token)
+                || Self.championNames.contains(token)
+                || token.allSatisfy(\.isNumber)
         }
     }
 

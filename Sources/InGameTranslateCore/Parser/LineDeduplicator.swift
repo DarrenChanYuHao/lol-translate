@@ -5,11 +5,18 @@ import Foundation
 public struct LineDeduplicator: Sendable {
     public struct Entry: Sendable {
         public let normalizedBody: String
+        public let normalizedSender: String?
         public let tokens: Set<String>
         public let seenAt: Date
     }
 
+    private struct SlotSuccessor: Sendable {
+        let normalizedSender: String?
+        let normalizedBody: String
+    }
+
     private var entries: [Entry] = []
+    private var slotSuccessors: [String: SlotSuccessor] = [:]
     private let maxHistory: Int
     private let similarityThreshold: Double
     private let expirationInterval: TimeInterval
@@ -24,21 +31,57 @@ public struct LineDeduplicator: Sendable {
         self.expirationInterval = expirationInterval
     }
 
-    /// Returns `true` if `line` is genuinely new and records it; `false` if it matches a recently seen line.
-    public mutating func acceptIfNew(_ line: ParsedChatLine, now: Date = Date()) -> Bool {
+    /// Returns `true` if `line` is genuinely new and records it; `false` if it matches a recently seen line
+    /// or occupies the exact same append-only chat slot right below an already-followed predecessor line
+    /// (catching severe multi-character OCR mutations like `这么了` -> `泣厶了` during chat fade/reopen).
+    public mutating func acceptIfNew(
+        _ line: ParsedChatLine,
+        precededBy predecessor: ParsedChatLine? = nil,
+        now: Date = Date()
+    ) -> Bool {
         pruneExpired(now: now)
 
         let bodyKey = Self.makeKey(for: line)
         guard !bodyKey.isEmpty else { return false }
         let candidateTokens = Self.tokenize(bodyKey)
+        let speakerRaw = line.champion ?? line.sender
+        let candidateSender = speakerRaw.map { Self.normalize($0) }.flatMap { $0.isEmpty ? nil : $0 }
 
-        for existing in entries {
-            if isDuplicate(candidate: bodyKey, candidateTokens: candidateTokens, existing: existing) {
+        let predecessorSlotKey = predecessor.flatMap { Self.makeSlotKey(for: $0) }
+        if let predecessorSlotKey, let occupied = slotSuccessors[predecessorSlotKey] {
+            let sameSpeaker = (candidateSender != nil && candidateSender == occupied.normalizedSender)
+                || (candidateSender == nil && occupied.normalizedSender == nil)
+            let maxAllowedLenDelta = max(2, occupied.normalizedBody.count / 2)
+            if sameSpeaker && abs(bodyKey.count - occupied.normalizedBody.count) <= maxAllowedLenDelta {
                 return false
             }
         }
 
-        entries.append(Entry(normalizedBody: bodyKey, tokens: candidateTokens, seenAt: now))
+        for existing in entries {
+            if isDuplicate(
+                candidate: bodyKey,
+                candidateSender: candidateSender,
+                candidateTokens: candidateTokens,
+                existing: existing
+            ) {
+                return false
+            }
+        }
+
+        entries.append(
+            Entry(
+                normalizedBody: bodyKey,
+                normalizedSender: candidateSender,
+                tokens: candidateTokens,
+                seenAt: now
+            )
+        )
+        if let predecessorSlotKey {
+            slotSuccessors[predecessorSlotKey] = SlotSuccessor(
+                normalizedSender: candidateSender,
+                normalizedBody: bodyKey
+            )
+        }
         if entries.count > maxHistory {
             entries.removeFirst(entries.count - maxHistory)
         }
@@ -58,24 +101,50 @@ public struct LineDeduplicator: Sendable {
 
     public mutating func reset() {
         entries.removeAll()
+        slotSuccessors.removeAll()
+    }
+
+    private static func makeSlotKey(for line: ParsedChatLine) -> String? {
+        let body = makeKey(for: line)
+        guard !body.isEmpty else { return nil }
+        let speaker = (line.champion ?? line.sender).map { normalize($0) } ?? ""
+        return "\(speaker)|\(body)"
     }
 
     private mutating func pruneExpired(now: Date) {
         entries.removeAll { now.timeIntervalSince($0.seenAt) > expirationInterval }
     }
 
-    private func isDuplicate(candidate: String, candidateTokens: Set<String>, existing: Entry) -> Bool {
+    private func isDuplicate(
+        candidate: String,
+        candidateSender: String?,
+        candidateTokens: Set<String>,
+        existing: Entry
+    ) -> Bool {
         if existing.normalizedBody == candidate {
             return true
         }
-        if Self.similarity(existing.normalizedBody, candidate) >= similarityThreshold {
+        let sim = Self.similarity(existing.normalizedBody, candidate)
+        if sim >= similarityThreshold {
             return true
         }
+
+        // Short CJK/non-ASCII lines (e.g. 3-5 chars like "你在说啥" vs "你在说哈" or "舍呢么" vs "啥呢么")
+        // drop below 0.78 similarity on a single OCR glyph flip; treat 1-char jitter from the same sender
+        // as a duplicate when chat reopens.
+        let sameSender = candidateSender != nil && candidateSender == existing.normalizedSender
+        let hasNonASCII = candidate.unicodeScalars.contains { $0.value > 0x7F }
+            || existing.normalizedBody.unicodeScalars.contains { $0.value > 0x7F }
+        if sameSender && hasNonASCII && max(candidate.count, existing.normalizedBody.count) <= 6 && sim >= 0.65 {
+            return true
+        }
+
         return Self.isContainmentOrTokenOverlap(
             a: existing.normalizedBody,
             aTokens: existing.tokens,
             b: candidate,
-            bTokens: candidateTokens
+            bTokens: candidateTokens,
+            hasNonASCII: hasNonASCII
         )
     }
 
@@ -84,13 +153,16 @@ public struct LineDeduplicator: Sendable {
         a: String,
         aTokens: Set<String>,
         b: String,
-        bTokens: Set<String>
+        bTokens: Set<String>,
+        hasNonASCII: Bool
     ) -> Bool {
         let shorter = a.count <= b.count ? a : b
         let longer = a.count <= b.count ? b : a
 
-        // Substring containment (handles dropped `:` where sender merged into body, or edge clipping on scroll)
-        if shorter.count >= 6 && longer.contains(shorter) {
+        // Substring containment (handles dropped `:` where sender merged into body, or edge clipping on scroll).
+        // CJK/non-ASCII messages are much denser per character than Latin, so allow >= 2-char containment there.
+        let minContainmentLength = hasNonASCII ? 2 : 6
+        if shorter.count >= minContainmentLength && longer.contains(shorter) {
             return true
         }
 

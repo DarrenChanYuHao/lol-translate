@@ -128,6 +128,15 @@ struct TranslationRouterTests {
                 skipEnglishMessages: true
             ) == nil
         )
+
+        #expect(
+            TranslationValidator.validate(
+                original: "LeBlanc",
+                translated: "Le Blanc",
+                filterSystemMessages: true,
+                skipEnglishMessages: true
+            ) == nil
+        )
     }
 
     @Test("SEASlangGlossary handles plural swears without swallowing gameplay callouts")

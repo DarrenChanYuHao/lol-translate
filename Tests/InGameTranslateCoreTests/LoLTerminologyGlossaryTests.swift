@@ -45,6 +45,10 @@ struct LoLTerminologyGlossaryTests {
             glossary.preNormalizeForNonChineseHYMT("tulong sa mid lods walang flash kalaban", language: .tagalog)
                 == "tulong sa mid bro no flash kalaban"
         )
+        #expect(
+            glossary.preNormalizeForNonChineseHYMT("pinapatay moko be", language: .tagalog)
+                == "pinapatay mo ko be"
+        )
     }
 
     @Test("Respects ASCII word boundaries when matching and pre-normalizing Latin slang")
