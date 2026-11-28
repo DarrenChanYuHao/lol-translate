@@ -41,9 +41,12 @@ public final class FoundationModelsTranslator: Sendable {
         "the translation is",
         "translation:",
         "translated text:",
+        "i'm sorry",
+        "im sorry",
         "i cannot",
         "i can't translate",
-        "as an ai"
+        "as an ai",
+        "as an llm"
     ]
 
     private let cachedSupportedLanguages = OSAllocatedUnfairLock<Set<SEALanguage>?>(initialState: nil)
@@ -98,12 +101,7 @@ public final class FoundationModelsTranslator: Sendable {
             )
             let session = LanguageModelSession(
                 model: model,
-                instructions: """
-                You translate League of Legends in-game chat from \(source.displayName) into natural, concise English.
-                Keep League of Legends gaming terms natural (mid, top, bot, jg, sup, adc, baron, drake, flash, ult, gank, feed, ward).
-                Handle mixed English + \(source.displayName) chat naturally.
-                Put ONLY the translated message in englishTranslation. Never include greetings like "Sure!" or "Here's the translation:".
-                """
+                instructions: "Translate the user's \(source.displayName) gaming chat message into concise natural English. Output only the translation."
             )
             let response = try await session.respond(
                 to: text,

@@ -109,10 +109,30 @@ struct LanguagesSettingsTab: View {
                 .font(.callout)
 
         case .appleIntelligence(let packStatus):
-            let label = packStatus == .installed ? "Apple AI (Pack fallback)" : "Apple AI"
-            Label(label, systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .font(.callout)
+            switch packStatus {
+            case .installed:
+                Label("Apple AI (Pack fallback)", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.callout)
+            case .downloadable:
+                HStack(spacing: 8) {
+                    Label("Apple AI", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.callout)
+                    if coordinator.translationService.downloadingLanguage == requestedLanguage {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Download Pack") {
+                            coordinator.translationService.requestPackDownload(for: requestedLanguage)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            case .checking, .unsupported:
+                Label("Apple AI", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.callout)
+            }
 
         case .applePack(let effectiveLanguage, let status):
             if effectiveLanguage != requestedLanguage {

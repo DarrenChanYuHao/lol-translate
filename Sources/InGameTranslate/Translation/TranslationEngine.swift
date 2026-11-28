@@ -105,12 +105,15 @@ public final class TranslationEngine {
         case .needsMLXSetup(let missing):
             throw LocalTranslationError.unsupportedLanguage(missing)
 
-        case .appleIntelligence:
+        case .appleIntelligence(let packStatus):
             if let aiTranslated = try? await foundationModels.translate(text, from: language) {
                 let cleaned = aiTranslated.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !cleaned.isEmpty && !ScriptClassifier.containsUntranslatedNonEnglishScript(cleaned) {
                     return cleaned
                 }
+            }
+            if packStatus != .installed && mlxStatus.isReady {
+                return try await mlx.translate(text, from: language, modelID: settings.mlxModel.rawValue)
             }
             return try await translationService.translate(
                 text,
