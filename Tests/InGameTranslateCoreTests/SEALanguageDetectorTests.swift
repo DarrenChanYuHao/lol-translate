@@ -1,0 +1,91 @@
+import Foundation
+import Testing
+@testable import InGameTranslateCore
+
+@Suite("SEALanguageDetector")
+struct SEALanguageDetectorTests {
+    let detector = SEALanguageDetector()
+
+    @Test("Detects Korean Hangul and code-switched Korean chat")
+    func detectsKorean() {
+        #expect(detector.detect("미드 갱 좀 와주세요 플래시 없어요") == .sea(.korean))
+        #expect(detector.detect("mid gank 좀") == .sea(.korean))
+        #expect(detector.detect("ㅋㅋㅋ") == .sea(.korean))
+    }
+
+    @Test("Detects Thai script")
+    func detectsThai() {
+        #expect(detector.detect("ป่ามาช่วยกลางหน่อย ไม่มีแฟลช") == .sea(.thai))
+    }
+
+    @Test("Detects Vietnamese diacritics")
+    func detectsVietnamese() {
+        #expect(detector.detect("giúp mình ăn rồng với anh em") == .sea(.vietnamese))
+    }
+
+    @Test("Detects Simplified and Traditional Chinese")
+    func detectsChinese() {
+        #expect(detector.detect("打野来中路抓一下，对面没闪现") == .sea(.chineseSimplified))
+        #expect(detector.detect("幫忙控一下小龍，我去推下路") == .sea(.chineseTraditional))
+    }
+
+    @Test("Detects Indonesian, Malay, and Tagalog chat")
+    func detectsLatinSEALanguages() {
+        #expect(detector.detect("bantu bot dong jangan farm terus") == .sea(.indonesian))
+        #expect(detector.detect("jom ambik baron sekarang korang") == .sea(.malay))
+        #expect(detector.detect("tulong sa mid lods walang flash kalaban") == .sea(.tagalog))
+        #expect(detector.detect("hoy") == .sea(.tagalog))
+        #expect(detector.detect("tamngina ka") == .sea(.tagalog))
+        #expect(detector.detect("tangina mo") == .sea(.tagalog))
+
+        let glossary = SEASlangGlossary()
+        #expect(glossary.lookup("hoy", language: .tagalog) == "Hey!")
+        #expect(glossary.lookup("tamngina ka", language: .tagalog) == "F*** you")
+        #expect(glossary.lookup("putangina mo", language: .tagalog) == "F*** you")
+    }
+
+    @Test("Detects code-switched half-English / half-SEA messages")
+    func detectsCodeSwitchedMessages() {
+        #expect(detector.detect("testing 一下") == .sea(.chineseSimplified))
+        #expect(detector.detect("mid gank 一下") == .sea(.chineseSimplified))
+        #expect(detector.detect("gank mid หน่อย") == .sea(.thai))
+        #expect(detector.detect("bantu dragon pls") == .sea(.indonesian))
+        #expect(detector.detect("tulong mid please") == .sea(.tagalog))
+        #expect(detector.detect("jom baron now") == .sea(.malay))
+        #expect(detector.detect("help mid đi bro") == .sea(.vietnamese))
+    }
+
+    @Test("Detects plain English and short English gaming slang without misclassifying as SEA")
+    func detectsEnglish() {
+        let englishSamples = [
+            "please come help me take dragon right now",
+            "bro wtf",
+            "nah",
+            "mb bro",
+            "im lagging",
+            "pls help",
+            "stfu",
+            "bruh",
+            "idk",
+            "tbh",
+            "wp guys",
+            "lol ok",
+            "may I come mid",
+            "full power teamfight",
+            "wait for me dont fight yet",
+            "nice try guys",
+            "play safe top"
+        ]
+        for sample in englishSamples {
+            let result = detector.detect(sample)
+            #expect(result == .english || result == .unknown, "Expected English/unknown for '\(sample)', got \(result)")
+        }
+    }
+
+    @Test("Respects explicit user-locked language while still skipping obvious English when requested")
+    func respectsPreferredSource() {
+        #expect(detector.detect("giup mid di", preferredSource: .vietnamese) == .sea(.vietnamese))
+        #expect(detector.detect("wait for me dont fight", preferredSource: .indonesian, skipEnglishEvenWhenLocked: true) == .english)
+        #expect(detector.detect("wait for me dont fight", preferredSource: .indonesian, skipEnglishEvenWhenLocked: false) == .sea(.indonesian))
+    }
+}
