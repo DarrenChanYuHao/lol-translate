@@ -217,3 +217,110 @@ struct StatusPill: View {
         )
     }
 }
+
+/// Borderless macOS toolbar button style with uniform height and smooth hover/press animation.
+struct ToolbarGhostButtonStyle: ButtonStyle {
+    var height: CGFloat = 24
+    var minWidth: CGFloat = 26
+    var horizontalPadding: CGFloat = 6
+    var isActive: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        ToolbarGhostButtonBody(
+            configuration: configuration,
+            height: height,
+            minWidth: minWidth,
+            horizontalPadding: horizontalPadding,
+            isActive: isActive
+        )
+    }
+
+    private struct ToolbarGhostButtonBody: View {
+        let configuration: Configuration
+        let height: CGFloat
+        let minWidth: CGFloat
+        let horizontalPadding: CGFloat
+        let isActive: Bool
+
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovering = false
+
+        private var backgroundColor: Color {
+            if !isEnabled { return .clear }
+            if configuration.isPressed {
+                return isActive
+                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.18)
+                    : Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12)
+            }
+            if isHovering {
+                return isActive
+                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.13)
+                    : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07)
+            }
+            return .clear
+        }
+
+        var body: some View {
+            configuration.label
+                .padding(.horizontal, horizontalPadding)
+                .frame(minWidth: minWidth, minHeight: height, maxHeight: height)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(backgroundColor)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .opacity(isEnabled ? 1.0 : 0.38)
+                .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: isHovering)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+                .onHover { hovering in
+                    isHovering = hovering
+                }
+        }
+    }
+}
+
+/// Compact prominent toolbar action pill matching `ToolbarGhostButtonStyle`'s exact height with hover/press feedback.
+struct ToolbarProminentButtonStyle: ButtonStyle {
+    var tint: Color
+    var height: CGFloat = 24
+
+    func makeBody(configuration: Configuration) -> some View {
+        ToolbarProminentButtonBody(configuration: configuration, tint: tint, height: height)
+    }
+
+    private struct ToolbarProminentButtonBody: View {
+        let configuration: Configuration
+        let tint: Color
+        let height: CGFloat
+
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(minHeight: height, maxHeight: height)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(tint)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(
+                                    Color.white.opacity(
+                                        configuration.isPressed ? 0.18 : (isHovering ? 0.10 : 0)
+                                    )
+                                )
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: isHovering)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+                .onHover { hovering in
+                    isHovering = hovering
+                }
+        }
+    }
+}

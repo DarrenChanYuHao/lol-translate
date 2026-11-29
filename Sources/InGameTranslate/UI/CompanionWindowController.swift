@@ -183,42 +183,49 @@ private struct CompanionChatView: View {
 
             Spacer(minLength: 8)
 
-            Button {
-                Task { await coordinator.toggleCapture() }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: coordinator.isCapturing ? "stop.fill" : "play.fill")
-                        .font(.system(size: 9.5, weight: .bold))
-                    Text(coordinator.isCapturing ? "Stop" : "Start")
-                        .font(.system(size: 11.5, weight: .semibold))
+            HStack(spacing: 4) {
+                Button {
+                    Task { await coordinator.toggleCapture() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: coordinator.isCapturing ? "stop.fill" : "play.fill")
+                            .font(.system(size: 9, weight: .bold))
+                        Text(coordinator.isCapturing ? "Stop" : "Start")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
                 }
-                .padding(.horizontal, 4)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(coordinator.isCapturing ? Color.red.opacity(0.88) : Color.accentColor)
-            .controlSize(.small)
+                .buttonStyle(
+                    ToolbarProminentButtonStyle(
+                        tint: coordinator.isCapturing ? Color.red.opacity(0.88) : Color.accentColor,
+                        height: 24
+                    )
+                )
 
-            Button {
-                coordinator.settings.companionAlwaysOnTop.toggle()
-            } label: {
-                Image(systemName: coordinator.settings.companionAlwaysOnTop ? "pin.fill" : "pin")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(coordinator.settings.companionAlwaysOnTop ? Color.accentColor : .secondary)
-                    .frame(width: 24, height: 22)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help(coordinator.settings.companionAlwaysOnTop ? "Pinned on top (click to unpin)" : "Pin window on top")
+                Button {
+                    coordinator.settings.companionAlwaysOnTop.toggle()
+                } label: {
+                    Image(systemName: coordinator.settings.companionAlwaysOnTop ? "pin.fill" : "pin")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(coordinator.settings.companionAlwaysOnTop ? Color.accentColor : .secondary)
+                }
+                .buttonStyle(
+                    ToolbarGhostButtonStyle(
+                        height: 24,
+                        minWidth: 26,
+                        horizontalPadding: 4,
+                        isActive: coordinator.settings.companionAlwaysOnTop
+                    )
+                )
+                .help(coordinator.settings.companionAlwaysOnTop ? "Pinned on top (click to unpin)" : "Pin window on top")
 
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 22)
+                Button(action: onOpenSettings) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(ToolbarGhostButtonStyle(height: 24, minWidth: 26, horizontalPadding: 4))
+                .help("Open Settings (⌘,)")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Open Settings (⌘,)")
         }
         .padding(.leading, 74)
         .padding(.trailing, 10)
@@ -296,19 +303,21 @@ private struct CompanionChatView: View {
             if hasMultipleDisplays {
                 Button(action: onMoveToSecondMonitor) {
                     Image(systemName: "rectangle.righthalf.inset.filled.arrow.right")
-                        .font(.system(size: 11.5))
-                        .frame(width: 22, height: 20)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(ToolbarGhostButtonStyle(height: 24, minWidth: 26, horizontalPadding: 4))
                 .help("Snap to 2nd Monitor")
             }
 
-            Button("Clear") {
+            Button {
                 coordinator.clearMessages()
+            } label: {
+                Text("Clear")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(ToolbarGhostButtonStyle(height: 24, minWidth: 44, horizontalPadding: 8))
             .disabled(coordinator.messages.isEmpty)
         }
         .padding(.horizontal, 12)
